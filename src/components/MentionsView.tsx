@@ -1,83 +1,366 @@
-import React, { useState } from 'react';
-import { Mention } from '../types';
-import { Search, Tag, ExternalLink, Play, Copy, Check } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Mention, DateWindow } from '../types';
+import { matchesDateWindow } from './MarketView';
+import {
+  Search,
+  Tag,
+  Play,
+  Copy,
+  Check,
+  MessageSquarePlus,
+  Sparkles,
+  ExternalLink,
+  Loader2,
+  Gem,
+  ArrowUpDown,
+  Calendar,
+  CheckSquare,
+  Square,
+  Send,
+  FileText,
+  Download,
+} from 'lucide-react';
 
 interface MentionsViewProps {
   mentions: Mention[];
   mentionsCount: number;
+  initialMode?: 'all' | 'sponsored' | 'untapped';
   onCopySnippet: (snippet: string) => void;
+  onUpdateCommentDraft: (mentionId: string, draft: string) => void;
+  onCopyCommentDraft: (draft: string, channelName: string) => void;
+  onBulkMoveToOutreach: (selectedMentions: Mention[]) => void;
+  onBulkSaveToReport: (selectedMentions: Mention[], label: string) => void;
+  onExportSelectedMentionsCsv: (selectedMentions: Mention[]) => void;
 }
 
-export const MentionsView: React.FC<MentionsViewProps> = ({ mentions, mentionsCount, onCopySnippet }) => {
+export const MentionsView: React.FC<MentionsViewProps> = ({
+  mentions,
+  mentionsCount,
+  initialMode = 'all',
+  onCopySnippet,
+  onUpdateCommentDraft,
+  onCopyCommentDraft,
+  onBulkMoveToOutreach,
+  onBulkSaveToReport,
+  onExportSelectedMentionsCsv,
+}) => {
   const [searchTerm, setSearchTerm] = useState('');
+  const [monetizationMode, setMonetizationMode] = useState<'all' | 'sponsored' | 'untapped'>(initialMode);
+  const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [typeFilter, setTypeFilter] = useState('');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [sortBy, setSortBy] = useState<'views' | 'dailyViews' | 'evergreen' | 'date' | 'brand'>('views');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  let filtered = mentions.filter(m => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
+  const [refiningId, setRefiningId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMonetizationMode(initialMode);
+  }, [initialMode]);
+
+  const categories = Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[];
+  const sponsoredCount = mentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored').length;
+  const untappedCount = mentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored').length;
+
+  let filtered = mentions.filter((m) => {
     const q = searchTerm.toLowerCase();
-    const matchSearch = (
+    const matchSearch =
       m.brand.toLowerCase().includes(q) ||
       m.channelName.toLowerCase().includes(q) ||
+      m.videoTitle.toLowerCase().includes(q) ||
       (m.code && m.code.toLowerCase().includes(q)) ||
-      m.snippet.toLowerCase().includes(q)
-    );
+      m.snippet.toLowerCase().includes(q);
+
+    const matchMode =
+      monetizationMode === 'all'
+        ? true
+        : monetizationMode === 'sponsored'
+        ? Boolean(m.hasAdsOrMonetization && m.type !== 'unsponsored')
+        : !m.hasAdsOrMonetization || m.type === 'unsponsored';
+
+    const matchDate = matchesDateWindow(m.daysSincePublished, dateWindow);
     const matchType = typeFilter ? m.type === typeFilter : true;
-    return matchSearch && matchType;
+    const matchCategory = categoryFilter ? m.category === categoryFilter : true;
+    return matchSearch && matchMode && matchDate && matchType && matchCategory;
   });
 
-  const handleCopy = (m: Mention) => {
+  if (sortBy === 'views') {
+    filtered = [...filtered].sort((a, b) => (b.viewCount || 0) - (a.viewCount || 0));
+  } else if (sortBy === 'dailyViews') {
+    filtered = [...filtered].sort((a, b) => (b.dailyViews || 0) - (a.dailyViews || 0));
+  } else if (sortBy === 'evergreen') {
+    filtered = [...filtered].sort((a, b) => (b.evergreenScore || 0) - (a.evergreenScore || 0));
+  } else if (sortBy === 'date') {
+    filtered = [...filtered].sort((a, b) => b.verifiedAt.localeCompare(a.verifiedAt));
+  } else if (sortBy === 'brand') {
+    filtered = [...filtered].sort((a, b) => a.brand.localeCompare(b.brand));
+  }
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allVisibleSelected = filtered.length > 0 && filtered.every((m) => selectedIds.has(m.id));
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(filtered.map((m) => m.id)));
+    }
+  };
+
+  const selectAllUntappedHighTraffic = () => {
+    const untappedIds = filtered
+      .filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored')
+      .map((m) => m.id);
+    setSelectedIds(new Set(untappedIds));
+  };
+
+  const selectedMentions = mentions.filter((m) => selectedIds.has(m.id));
+
+  const handleCopySnippet = (m: Mention) => {
     onCopySnippet(m.snippet);
     setCopiedId(m.id);
     setTimeout(() => setCopiedId(null), 2000);
   };
 
+  const handleCopyComment = (m: Mention) => {
+    onCopyCommentDraft(m.commentDraft, m.channelName);
+    setCopiedCommentId(m.id);
+    setTimeout(() => setCopiedCommentId(null), 2000);
+  };
+
+  const handleRefineDraft = async (m: Mention) => {
+    setRefiningId(m.id);
+    try {
+      const res = await fetch('/api/ai/comment-draft', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channelName: m.channelName,
+          videoTitle: m.videoTitle,
+          detectedBrand: m.brand,
+          hasAds: Boolean(m.hasAdsOrMonetization),
+          snippet: m.snippet,
+          offerContext: m.hasAdsOrMonetization
+            ? 'adding channel to active sponsor roster'
+            : 'informing creator of adding channel to vetted roster eligible for paid brand sponsorship earnings',
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.draft) {
+        onUpdateCommentDraft(m.id, data.draft);
+      }
+    } catch {
+      // keep existing draft
+    } finally {
+      setRefiningId(null);
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header Banner */}
-      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
             <Tag className="w-5 h-5 text-indigo-400" />
-            <h2 className="text-xl font-bold text-white">Brand Mention &amp; Integration Tracker</h2>
+            <h2 className="text-lg sm:text-xl font-bold text-white">Video Explorer: Ads vs. Untapped Evergreen (30/60/90d)</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Real-time detection of sponsor snippets, pinned comment affiliate disclosures, and exact video timestamp links.
+            Select multiple high-traffic unmonetized videos to move to Outreach, generate reports, or export CSV by category.
           </p>
         </div>
-        <div className="px-4 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-sm font-semibold">
-          {mentionsCount} Verified Mentions Tracked
+        <div className="px-4 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs sm:text-sm font-semibold shrink-0">
+          {mentionsCount} Total Videos
         </div>
       </div>
 
-      {/* Filter & Search */}
-      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-4 sm:p-6 flex flex-col md:flex-row gap-4 items-center justify-between">
-        <div className="relative w-full md:w-96">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            placeholder="Search brand, channel, code, snippet..."
-            className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-all"
-          />
+      {/* Mode Quick Switch + Filters + Sorting */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setMonetizationMode('all')}
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
+                monetizationMode === 'all'
+                  ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
+                  : 'bg-slate-950/70 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              All ({mentions.length})
+            </button>
+
+            <button
+              onClick={() => setMonetizationMode('sponsored')}
+              className={`px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
+                monetizationMode === 'sponsored'
+                  ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                  : 'bg-slate-950/70 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              Sponsored ({sponsoredCount})
+            </button>
+
+            <button
+              onClick={() => {
+                setMonetizationMode('untapped');
+                setSortBy('evergreen');
+              }}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border ${
+                monetizationMode === 'untapped'
+                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                  : 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30 hover:bg-emerald-900/40'
+              }`}
+            >
+              <Gem className="w-3.5 h-3.5" />
+              <span>Untapped · No Ads ({untappedCount})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={toggleSelectAllVisible}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-xs font-semibold text-slate-200 border border-slate-800 transition-all"
+            >
+              {allVisibleSelected ? <CheckSquare className="w-3.5 h-3.5 text-blue-400" /> : <Square className="w-3.5 h-3.5" />}
+              <span>{allVisibleSelected ? 'Deselect All' : `Select Visible (${filtered.length})`}</span>
+            </button>
+
+            {untappedCount > 0 && (
+              <button
+                onClick={selectAllUntappedHighTraffic}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/50 text-xs font-semibold text-emerald-300 border border-emerald-500/30 transition-all"
+              >
+                <Gem className="w-3.5 h-3.5" />
+                <span>Select All Untapped</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-3 w-full md:w-auto">
-          <span className="text-xs text-slate-400 font-medium">Type:</span>
+        {/* Search, Date Window, Category, Ad Type & Sorting */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-3 border-t border-slate-800/80">
+          <div className="relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search brand, channel, title..."
+              className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 transition-all"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2">
+            <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <select
+              value={dateWindow}
+              onChange={(e) => setDateWindow(e.target.value as DateWindow)}
+              className="w-full bg-transparent text-xs text-white focus:outline-none"
+            >
+              <option value="all" className="bg-slate-900">All Dates</option>
+              <option value="30d" className="bg-slate-900">Last 30 Days</option>
+              <option value="60d" className="bg-slate-900">Last 60 Days</option>
+              <option value="90d" className="bg-slate-900">Last 90 Days</option>
+              <option value="older_90d" className="bg-slate-900">90+ Days (Archive)</option>
+            </select>
+          </div>
+
           <select
-            value={typeFilter}
-            onChange={e => setTypeFilter(e.target.value)}
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
             className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
           >
-            <option value="">All Integration Types</option>
+            <option value="">All Categories</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+          >
+            <option value="">All Ad Formats</option>
             <option value="sponsored_video">Sponsored Video</option>
             <option value="ad_read">Ad Read</option>
-            <option value="affiliate">Affiliate</option>
+            <option value="affiliate">Affiliate Link</option>
             <option value="product_placement">Product Placement</option>
             <option value="co_branding">Co-Branding</option>
+            <option value="unsponsored">Unsponsored / No Ads</option>
           </select>
+
+          <div className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2">
+            <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              className="w-full bg-transparent text-xs text-white focus:outline-none"
+            >
+              <option value="views" className="bg-slate-900">Sort: Most Viewed</option>
+              <option value="dailyViews" className="bg-slate-900">Sort: Daily Traffic</option>
+              <option value="evergreen" className="bg-slate-900">Sort: Evergreen Score</option>
+              <option value="date" className="bg-slate-900">Sort: Newest Published</option>
+              <option value="brand" className="bg-slate-900">Sort: Brand Name (A–Z)</option>
+            </select>
+          </div>
         </div>
       </div>
+
+      {/* Bulk Action Bar */}
+      {selectedMentions.length > 0 && (
+        <div className="sticky top-20 z-30 bg-blue-950/90 backdrop-blur-xl border border-blue-500/40 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xl">
+          <div className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
+            <CheckSquare className="w-4 h-4 text-blue-400" />
+            <span>
+              {selectedMentions.length} video{selectedMentions.length > 1 ? 's' : ''} selected (
+              {selectedMentions.reduce((s, m) => s + (m.viewCount || 0), 0).toLocaleString()} total views)
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => onBulkMoveToOutreach(selectedMentions)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Move to Outreach Queue</span>
+            </button>
+
+            <button
+              onClick={() =>
+                onBulkSaveToReport(
+                  selectedMentions,
+                  categoryFilter || (monetizationMode === 'untapped' ? 'Untapped Evergreen Selection' : 'Selected Videos')
+                )
+              }
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition-all"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Save as Report</span>
+            </button>
+
+            <button
+              onClick={() => onExportSelectedMentionsCsv(selectedMentions)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 text-xs font-bold transition-all"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mentions List */}
       {filtered.length === 0 ? (
@@ -85,64 +368,216 @@ export const MentionsView: React.FC<MentionsViewProps> = ({ mentions, mentionsCo
           <div className="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto mb-4 text-slate-400">
             <Tag className="w-6 h-6" />
           </div>
-          <h3 className="text-lg font-bold text-white">No brand mentions found</h3>
-          <p className="text-sm text-slate-400 mt-1">Try expanding your search query or switching integration types.</p>
+          <h3 className="text-lg font-bold text-white">No matching videos in this filter</h3>
+          <p className="text-sm text-slate-400 mt-1">
+            Run a fresh 50–100 video search above or adjust your date window / category filters.
+          </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {filtered.map(m => {
-            const typeLabel = m.type.replace('_', ' ');
-            const ytLink = `https://youtube.com/watch?v=${m.videoId || 'dQw4w9WgXcQ'}&t=${m.timestampSeconds || 0}s`;
+          {filtered.map((m) => {
+            const isSelected = selectedIds.has(m.id);
+            const typeLabel = m.type === 'unsponsored' ? 'No Ads / Unsponsored' : m.type.replace('_', ' ');
+            const exactWatchUrl =
+              m.hasExplicitTimestamp && m.timestampSeconds > 0
+                ? `https://www.youtube.com/watch?v=${m.videoId}&t=${m.timestampSeconds}s`
+                : `https://www.youtube.com/watch?v=${m.videoId}`;
+            const plainVideoUrl = `https://www.youtube.com/watch?v=${m.videoId}`;
             const isCopied = copiedId === m.id;
+            const isCommentCopied = copiedCommentId === m.id;
+            const isRefining = refiningId === m.id;
 
             return (
-              <div key={m.id} className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-sm hover:border-slate-700 transition-all">
-                <div className="space-y-2.5 flex-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-white text-base">{m.brand}</span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 capitalize">
-                      {typeLabel}
-                    </span>
+              <div
+                key={m.id}
+                className={`bg-slate-900/60 backdrop-blur-md rounded-2xl border p-4 sm:p-6 space-y-4 shadow-sm transition-all ${
+                  isSelected
+                    ? 'border-blue-500 ring-1 ring-blue-500/30'
+                    : !m.hasAdsOrMonetization
+                    ? 'border-emerald-500/30 hover:border-emerald-500/50'
+                    : 'border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex flex-col lg:flex-row items-start justify-between gap-4">
+                  <div className="flex items-start gap-3 flex-1 w-full">
+                    {/* Selection Checkbox */}
+                    <button
+                      type="button"
+                      onClick={() => toggleSelect(m.id)}
+                      className="mt-1 text-slate-400 hover:text-white shrink-0"
+                      title="Select video for bulk action"
+                    >
+                      {isSelected ? (
+                        <CheckSquare className="w-5 h-5 text-blue-400" />
+                      ) : (
+                        <Square className="w-5 h-5" />
+                      )}
+                    </button>
+
+                    <div className="flex flex-col sm:flex-row gap-4 flex-1 min-w-0">
+                      {m.thumbnailUrl && (
+                        <a
+                          href={exactWatchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="shrink-0 block rounded-xl overflow-hidden border border-slate-800 w-full sm:w-44 aspect-video bg-slate-950 relative group"
+                        >
+                          <img
+                            src={m.thumbnailUrl}
+                            alt={m.videoTitle}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                          <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                            <Play className="w-8 h-8 text-white fill-current" />
+                          </div>
+                        </a>
+                      )}
+
+                      <div className="space-y-2 flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-white text-sm sm:text-base">{m.brand}</span>
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border capitalize ${
+                              !m.hasAdsOrMonetization
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
+                            }`}
+                          >
+                            {typeLabel}
+                          </span>
+                          {m.isUntappedEvergreen && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600/20 text-emerald-300 border border-emerald-500/30">
+                              <Gem className="w-3 h-3" /> Untapped Evergreen
+                            </span>
+                          )}
+                          {typeof m.evergreenScore === 'number' && m.evergreenScore > 0 && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+                              Evergreen: {m.evergreenScore}/100
+                            </span>
+                          )}
+                        </div>
+
+                        <a
+                          href={exactWatchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block font-semibold text-sm text-blue-400 hover:text-blue-300 transition-colors break-words"
+                        >
+                          {m.videoTitle} ↗
+                        </a>
+
+                        <div className="text-xs text-slate-300 italic bg-slate-950/50 p-3 rounded-xl border border-slate-800/80 break-words">
+                          &quot;{m.snippet}&quot;
+                        </div>
+
+                        <div className="flex items-center gap-3 sm:gap-4 text-xs text-slate-400 flex-wrap">
+                          <span>
+                            Channel: <strong className="text-slate-200">{m.channelName}</strong>
+                          </span>
+                          {typeof m.viewCount === 'number' && m.viewCount > 0 && (
+                            <span>
+                              Views: <strong className="text-slate-200">{m.viewCount.toLocaleString()}</strong>
+                            </span>
+                          )}
+                          {typeof m.dailyViews === 'number' && m.dailyViews > 0 && (
+                            <span>
+                              Velocity: <strong className="text-emerald-400">{m.dailyViews.toLocaleString()}/day</strong>
+                            </span>
+                          )}
+                          <span>
+                            Published: <strong className="text-slate-200">{m.verifiedAt}</strong>
+                          </span>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-sm text-slate-300 italic bg-slate-950/50 p-3.5 rounded-xl border border-slate-800/80">
-                    &quot;{m.snippet}&quot;
-                  </div>
-                  <div className="flex items-center gap-4 text-xs text-slate-400 flex-wrap">
-                    <span>Channel: <strong className="text-slate-200">{m.channelName}</strong></span>
-                    <span>Video: <strong className="text-slate-200">{m.videoTitle}</strong></span>
-                    <span>Placement: <strong className="text-slate-200">{m.location}</strong></span>
-                    <span>Verified: <strong className="text-slate-200">{m.verifiedAt}</strong></span>
+
+                  {/* Right Actions */}
+                  <div className="flex flex-col items-start lg:items-end gap-2.5 shrink-0 w-full lg:w-auto pl-8 lg:pl-0">
+                    {m.code && (
+                      <div className="px-3 py-1.5 rounded-xl bg-blue-600/15 border border-blue-500/30 font-mono text-xs font-bold text-blue-400">
+                        Code: {m.code}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <a
+                        href={exactWatchUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-500/30 text-xs font-bold transition-all shadow-sm"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>
+                          {m.hasExplicitTimestamp && m.timestampSeconds > 0
+                            ? `Watch at ${m.timestampFormatted}`
+                            : 'Watch Video'}
+                        </span>
+                      </a>
+
+                      <button
+                        onClick={() => handleCopySnippet(m)}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
+                      >
+                        {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{isCopied ? 'Copied' : 'Copy Snippet'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 
-                <div className="flex flex-col items-end gap-3 shrink-0">
-                  {m.code && (
-                    <div className="px-3 py-1.5 rounded-xl bg-blue-600/15 border border-blue-500/30 font-mono text-xs font-bold text-blue-400">
-                      Code: {m.code}
+                {/* Cold Outreach Comment Section Draft */}
+                <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-cyan-300 uppercase tracking-wider">
+                      <MessageSquarePlus className="w-4 h-4 shrink-0" />
+                      <span>
+                        {m.hasAdsOrMonetization
+                          ? 'Cold Outreach Comment Draft (Creator Roster)'
+                          : 'Cold Outreach Comment Draft (Add No-Ads Creator to Sponsor Roster)'}
+                      </span>
                     </div>
-                  )}
 
-                  {/* Timestamp & Action Buttons */}
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <a
-                      href={ytLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-500/30 text-xs font-bold transition-all shadow-sm"
-                      title="Jump directly to exact sponsor timestamp on YouTube"
-                    >
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Watch at {m.timestampFormatted || '0:00'}</span>
-                    </a>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        onClick={() => handleRefineDraft(m)}
+                        disabled={isRefining}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition-all disabled:opacity-50"
+                      >
+                        {isRefining ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isRefining ? 'Refining...' : 'Refine with Gemini'}</span>
+                      </button>
 
-                    <button
-                      onClick={() => handleCopy(m)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
-                    >
-                      {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{isCopied ? 'Copied' : 'Copy Snippet'}</span>
-                    </button>
+                      <button
+                        onClick={() => handleCopyComment(m)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition-all"
+                      >
+                        {isCommentCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{isCommentCopied ? 'Comment Copied!' : 'Copy Comment Draft'}</span>
+                      </button>
+
+                      <a
+                        href={plainVideoUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Video</span>
+                      </a>
+                    </div>
                   </div>
+
+                  <textarea
+                    value={m.commentDraft}
+                    onChange={(e) => onUpdateCommentDraft(m.id, e.target.value)}
+                    rows={2}
+                    className="w-full bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-cyan-500 transition-all"
+                  />
                 </div>
               </div>
             );

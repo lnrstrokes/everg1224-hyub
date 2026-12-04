@@ -1,77 +1,132 @@
 import { useState, useEffect } from 'react';
-import { TabType, Lead, Mention, CpmSettings, Quotas, ApiKeys, StrategyPack } from './types';
-import { defaultLeads, defaultMentions, defaultStrategyPacks, defaultReportTemplates } from './data/mockData';
+import {
+  TabType,
+  Lead,
+  Mention,
+  CpmSettings,
+  Quotas,
+  IntegrationStatus,
+  StrategyPack,
+  ApiQueueItem,
+  DateWindow,
+  SavedReport,
+} from './types';
+import { defaultStrategyPacks } from './data/mockData';
 import { Header } from './components/Header';
+import { FreshSearchPanel } from './components/FreshSearchPanel';
 import { DashboardView } from './components/DashboardView';
 import { LeadsView } from './components/LeadsView';
 import { MentionsView } from './components/MentionsView';
-import { MarketView } from './components/MarketView';
+import { MarketView, matchesDateWindow } from './components/MarketView';
 import { QueueView } from './components/QueueView';
 import { StrategyView } from './components/StrategyView';
 import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
-import { OutreachView } from './components/OutreachView';
+import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
 import { ToastContainer, ToastMessage } from './components/Toast';
+
+function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
+  const csvRows = [
+    headers.map((h) => `"${String(h).replace(/"/g, '""')}"`).join(','),
+    ...rows.map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')),
+  ].join('\n');
+
+  const blob = new Blob([csvRows], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename.replace(/[^a-zA-Z0-9_-]/g, '_') + '.csv';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<TabType>('dashboard');
   const [leads, setLeads] = useState<Lead[]>(() => {
-    const saved = localStorage.getItem('evergreen_leads');
-    return saved ? JSON.parse(saved) : defaultLeads;
+    try {
+      const saved = localStorage.getItem('evergreen_live_leads_v2');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
-  const [mentions] = useState<Mention[]>(defaultMentions);
+  const [mentions, setMentions] = useState<Mention[]>(() => {
+    try {
+      const saved = localStorage.getItem('evergreen_live_mentions_v2');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [savedReports, setSavedReports] = useState<SavedReport[]>(() => {
+    try {
+      const saved = localStorage.getItem('evergreen_saved_reports_v1');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeReportId, setActiveReportId] = useState<string | null>(null);
+
   const [strategies, setStrategies] = useState<StrategyPack[]>(defaultStrategyPacks);
-  const [reportTemplates] = useState(defaultReportTemplates);
-  const [outreachQueue, setOutreachQueue] = useState<any[]>([]);
+  const [outreachQueue, setOutreachQueue] = useState<OutreachItem[]>([]);
+  const [outreachInitialMode, setOutreachInitialMode] = useState<'creators' | 'brands'>('creators');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
-  
+
+  const [isSearching, setIsSearching] = useState(false);
+  const [lastQuery, setLastQuery] = useState('');
+  const [lastSource, setLastSource] = useState('');
+  const [lastWarning, setLastWarning] = useState<string | undefined>(undefined);
+  const [nextPageToken, setNextPageToken] = useState('');
+  const [funnelStage, setFunnelStage] = useState(1);
+  const [mentionsInitialMode, setMentionsInitialMode] = useState<'all' | 'sponsored' | 'untapped'>('all');
+
   const [cpmSettings, setCpmSettings] = useState<CpmSettings>({
     tier1Min: 15.0,
     tier1Max: 18.0,
     tier2Min: 3.0,
     tier2Max: 5.0,
     tier3Min: 0.5,
-    tier3Max: 3.0
+    tier3Max: 3.0,
   });
 
   const [quotas, setQuotas] = useState<Quotas>({
-    mentions_tracked: 184,
-    market_snaps: 42,
-    discovery_runs: 19
+    mentions_tracked: 0,
+    market_snaps: 0,
+    discovery_runs: 0,
   });
 
-  const [apiKeys, setApiKeys] = useState<ApiKeys>({
+  const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus>({
     gemini: false,
-    groq: false,
     youtube: false,
-    search: false,
-    outreach: false
+    tavily: false,
   });
 
-  const [apiQueue, setApiQueue] = useState<any[]>([
-    { id: 'q_1', requestType: 'youtube_scrape', status: 'complete', priority: 'high', scheduledAt: '2026-12-04 10:00' },
-    { id: 'q_2', requestType: 'tavily_enrich', status: 'complete', priority: 'normal', scheduledAt: '2026-12-04 10:15' },
-    { id: 'q_3', requestType: 'gemini_query', status: 'processing', priority: 'high', scheduledAt: '2026-12-04 12:30' },
-    { id: 'q_4', requestType: 'youtube_scrape', status: 'pending', priority: 'normal', scheduledAt: '2026-12-04 13:00' },
-    { id: 'q_5', requestType: 'tavily_enrich', status: 'pending', priority: 'low', scheduledAt: '2026-12-04 13:15' }
-  ]);
-
+  const [apiQueue, setApiQueue] = useState<ApiQueueItem[]>([]);
   const [rateLimits, setRateLimits] = useState({
-    youtube: { max: 10000, current: 847 },
-    tavily: { max: 100, current: 23 },
-    gemini: { max: 1500, current: 48 }
+    youtube: { max: 10000, current: 0 },
+    tavily: { max: 100, current: 0 },
+    gemini: { max: 1500, current: 0 },
   });
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
-  // Sync leads to localStorage
   useEffect(() => {
-    localStorage.setItem('evergreen_leads', JSON.stringify(leads));
+    localStorage.setItem('evergreen_live_leads_v2', JSON.stringify(leads));
   }, [leads]);
 
-  // Online / Offline monitor
+  useEffect(() => {
+    localStorage.setItem('evergreen_live_mentions_v2', JSON.stringify(mentions));
+  }, [mentions]);
+
+  useEffect(() => {
+    localStorage.setItem('evergreen_saved_reports_v1', JSON.stringify(savedReports));
+  }, [savedReports]);
+
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
@@ -79,32 +134,34 @@ export default function App() {
     };
     const handleOffline = () => {
       setIsOnline(false);
-      showToast('Offline mode — serving cached signals', 'bad');
+      showToast('Offline mode — serving cached results', 'bad');
     };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // PWA beforeinstallprompt
     const handleBeforeInstallPrompt = (e: any) => {
       e.preventDefault();
       setDeferredPrompt(e);
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
 
-    // Fetch API keys and queue status from server
-    fetch('/api/keys')
-      .then(res => res.json())
-      .then(data => {
+    fetch('/api/status')
+      .then((res) => res.json())
+      .then((data) => {
         if (data && typeof data === 'object') {
-          setApiKeys(prev => ({ ...prev, ...data }));
+          setIntegrationStatus({
+            gemini: Boolean(data.gemini),
+            youtube: Boolean(data.youtube),
+            tavily: Boolean(data.tavily),
+          });
         }
       })
       .catch(() => {});
 
     fetch('/api/queue')
-      .then(res => res.json())
-      .then(data => {
+      .then((res) => res.json())
+      .then((data) => {
         if (data && data.success) {
           if (data.queue) setApiQueue(data.queue);
           if (data.rateLimits) setRateLimits(data.rateLimits);
@@ -121,9 +178,9 @@ export default function App() {
 
   const showToast = (message: string, type: 'good' | 'bad' | 'info' = 'good') => {
     const id = Math.random().toString(36).substring(2, 9);
-    setToasts(prev => [...prev, { id, message, type }]);
+    setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
+      setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 4000);
   };
 
@@ -140,135 +197,527 @@ export default function App() {
     }
   };
 
-  // Enrich lead via Tavily / server API
-  const handleEnrichLead = async (leadId: string, channelName: string) => {
+  const computeSuggestedRate = (lead: Lead) => {
+    const estimatedVideoViews = Math.round((lead.dailyViews || 0) * 0.7);
+    if (estimatedVideoViews <= 0) return 'TBD (Verify Video Stats)';
+    let minRate = cpmSettings.tier1Min;
+    let maxRate = cpmSettings.tier1Max;
+    if (lead.regionTier === 2) {
+      minRate = cpmSettings.tier2Min;
+      maxRate = cpmSettings.tier2Max;
+    } else if (lead.regionTier === 3) {
+      minRate = cpmSettings.tier3Min;
+      maxRate = cpmSettings.tier3Max;
+    }
+    return `$${Math.round((estimatedVideoViews / 1000) * minRate).toLocaleString()} – $${Math.round(
+      (estimatedVideoViews / 1000) * maxRate
+    ).toLocaleString()}`;
+  };
+
+  // Fresh YouTube Live Search (Cumulative Append + Pagination + Historical Date Filtering)
+  const handleRunFreshSearch = async (params: {
+    query: string;
+    regionCode: string;
+    order: string;
+    maxResults: number;
+    dateWindow?: DateWindow;
+    appendMode?: boolean;
+    pageToken?: string;
+  }) => {
+    const appendMode = params.appendMode !== false;
+    setIsSearching(true);
+    setLastWarning(undefined);
+
+    try {
+      const res = await fetch('/api/youtube/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: params.query,
+          regionCode: params.regionCode,
+          order: params.order,
+          maxResults: params.maxResults,
+          dateWindow: params.dateWindow || 'all',
+          pageToken: params.pageToken || '',
+        }),
+      });
+      const data = await res.json();
+
+      if (data.queue) setApiQueue(data.queue);
+      if (data.rateLimits) setRateLimits(data.rateLimits);
+
+      if (!res.ok || !data.success) {
+        showToast(data.error || 'Fresh search failed', 'bad');
+        setLastWarning(data.error);
+        return;
+      }
+
+      const incomingLeads: Lead[] = data.leads || [];
+      const incomingMentions: Mention[] = data.mentions || [];
+
+      let addedMentionsCount = incomingMentions.length;
+      let totalPoolMentions = incomingMentions.length;
+
+      if (appendMode) {
+        const existingVideoIds = new Set(mentions.map((m) => m.videoId));
+        const newMentions = incomingMentions.filter((m) => !existingVideoIds.has(m.videoId));
+        addedMentionsCount = newMentions.length;
+        const mergedMentions = [...mentions, ...newMentions];
+        totalPoolMentions = mergedMentions.length;
+        setMentions(mergedMentions);
+
+        setLeads((prevLeads) => {
+          const leadMap = new Map<string, Lead>();
+          for (const l of prevLeads) {
+            leadMap.set(l.id, { ...l });
+          }
+          for (const inc of incomingLeads) {
+            const existing = leadMap.get(inc.id);
+            if (!existing) {
+              leadMap.set(inc.id, inc);
+            } else {
+              const mergedSponsors = Array.from(new Set([...existing.activeSponsors, ...inc.activeSponsors]));
+              leadMap.set(inc.id, {
+                ...existing,
+                verifiedMentions: Math.max(existing.verifiedMentions, inc.verifiedMentions) + (inc.verifiedMentions > 0 ? 1 : 0),
+                activeSponsors: mergedSponsors,
+                hasAdsOrMonetization: Boolean(existing.hasAdsOrMonetization || inc.hasAdsOrMonetization),
+                email: existing.email || inc.email,
+                emailConfidence: existing.emailConfidence || inc.emailConfidence,
+                accessibility: existing.email || inc.email ? 'Email Found' : existing.accessibility,
+                dailyViews: Math.max(existing.dailyViews, inc.dailyViews),
+                monthlyViews: Math.max(existing.monthlyViews, inc.monthlyViews),
+                topVideoId: inc.dailyViews > existing.dailyViews ? inc.topVideoId : existing.topVideoId,
+                topVideoTitle: inc.dailyViews > existing.dailyViews ? inc.topVideoTitle : existing.topVideoTitle,
+                topVideoUrl: inc.dailyViews > existing.dailyViews ? inc.topVideoUrl : existing.topVideoUrl,
+              });
+            }
+          }
+          return Array.from(leadMap.values());
+        });
+      } else {
+        setLeads(incomingLeads);
+        setMentions(incomingMentions);
+      }
+
+      setLastQuery(params.query);
+      setLastSource(data.source || 'YouTube API');
+      setLastWarning(data.warning);
+      setNextPageToken(data.nextPageToken || '');
+      setFunnelStage(2);
+      setQuotas((q) => ({
+        mentions_tracked: totalPoolMentions,
+        market_snaps: q.market_snaps + 1,
+        discovery_runs: q.discovery_runs + 1,
+      }));
+
+      if (incomingMentions.length > 0) {
+        if (currentTab === 'dashboard' || currentTab === 'strategy') {
+          setCurrentTab('mentions');
+        }
+        showToast(
+          appendMode
+            ? `Added ${addedMentionsCount} new videos — Pool now has ${totalPoolMentions} videos!`
+            : `Loaded ${incomingMentions.length} verified videos for "${params.query}"!`,
+          'good'
+        );
+      } else {
+        showToast(`No videos matched "${params.query}". Try a broader query or date window.`, 'info');
+      }
+    } catch (err: any) {
+      showToast(err.message || 'Network error while searching YouTube', 'bad');
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleClearDataset = () => {
+    setLeads([]);
+    setMentions([]);
+    setNextPageToken('');
+    setLastQuery('');
+    setLastSource('');
+    setLastWarning(undefined);
+    setQuotas((q) => ({ ...q, mentions_tracked: 0 }));
+    showToast('Reset accumulated video & channel pool.', 'info');
+  };
+
+  // Enrich lead via Tavily / Grounded Search
+  const handleEnrichLead = async (leadId: string, channelName: string, handle: string) => {
     try {
       const res = await fetch('/api/enrich', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channelId: leadId, channelName })
+        body: JSON.stringify({ channelId: leadId, channelName, handle }),
       });
       const data = await res.json();
-      if (data.success) {
-        setLeads(prev => prev.map(l => {
-          if (l.id === leadId) {
-            return {
-              ...l,
-              email: data.email,
-              emailConfidence: data.confidence,
-              accessibility: 'Email Found'
-            };
-          }
-          return l;
-        }));
-        setRateLimits(prev => ({ ...prev, tavily: { ...prev.tavily, current: prev.tavily.current + 1 } }));
-        showToast(`Successfully enriched contact for ${channelName}!`, 'good');
+      if (data.queue) setApiQueue(data.queue);
+      if (data.rateLimits) setRateLimits(data.rateLimits);
+
+      if (data.success && data.found && data.email) {
+        setLeads((prev) =>
+          prev.map((l) =>
+            l.id === leadId
+              ? {
+                  ...l,
+                  email: data.email,
+                  emailConfidence: data.confidence,
+                  accessibility: 'Email Found',
+                }
+              : l
+          )
+        );
+        showToast(`Verified email found for ${channelName}: ${data.email}`, 'good');
+      } else {
+        showToast(data.confidence || `No public email published for ${channelName} — use the Video Comment Draft.`, 'info');
       }
-    } catch {
-      setLeads(prev => prev.map(l => {
-        if (l.id === leadId) {
-          const email = `partnerships@${channelName.toLowerCase().replace(/[^a-z0-9]/g, '')}.io`;
-          return {
-            ...l,
-            email,
-            emailConfidence: 'High Confidence (Simulated OSINT)',
-            accessibility: 'Email Found'
-          };
-        }
-        return l;
-      }));
-      showToast(`Enriched ${channelName} locally.`, 'good');
+    } catch (err: any) {
+      showToast(err.message || 'Contact enrichment request failed', 'bad');
     }
   };
 
   const handleQueueOutreach = (lead: Lead) => {
-    const estimatedVideoViews = Math.round(lead.dailyViews * 0.7);
-    const suggestedRate = `$${Math.round((estimatedVideoViews / 1000) * cpmSettings.tier1Min).toLocaleString()} – $${Math.round((estimatedVideoViews / 1000) * cpmSettings.tier1Max).toLocaleString()}`;
-    
-    if (outreachQueue.some(item => item.id === lead.id)) {
+    if (outreachQueue.some((item) => item.id === lead.id)) {
       showToast(`${lead.channelName} is already in the outreach queue.`, 'info');
       return;
     }
 
-    setOutreachQueue(prev => [...prev, { ...lead, suggestedRate, confidence: lead.emailConfidence || 'Verified' }]);
+    setOutreachQueue((prev) => [
+      ...prev,
+      {
+        ...lead,
+        suggestedRate: computeSuggestedRate(lead),
+        confidence: lead.emailConfidence || 'Comment Outreach Ready',
+      },
+    ]);
+    setFunnelStage(3);
     showToast(`Added ${lead.channelName} to outreach queue!`, 'good');
   };
 
-  const handleSaveApiKey = (keyName: string, keyValue: string) => {
-    fetch('/api/keys', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ keyName, keyValue })
-    })
-      .then(() => {
-        setApiKeys(prev => ({ ...prev, [keyName]: true }));
-        showToast(`${keyName.toUpperCase()} API key saved securely!`, 'good');
-      })
-      .catch(() => {
-        setApiKeys(prev => ({ ...prev, [keyName]: true }));
-        showToast(`${keyName.toUpperCase()} key saved in memory.`, 'good');
-      });
+  const handleBulkQueueOutreach = (selectedLeads: Lead[]) => {
+    const existingIds = new Set(outreachQueue.map((item) => item.id));
+    const toAdd: OutreachItem[] = [];
+    for (const l of selectedLeads) {
+      if (!existingIds.has(l.id)) {
+        existingIds.add(l.id);
+        toAdd.push({
+          ...l,
+          suggestedRate: computeSuggestedRate(l),
+          confidence: l.emailConfidence || 'Comment Outreach Ready',
+        });
+      }
+    }
+    if (toAdd.length === 0) {
+      showToast('All selected channels are already in the outreach queue.', 'info');
+      return;
+    }
+    setOutreachQueue((prev) => [...prev, ...toAdd]);
+    setFunnelStage(3);
+    setOutreachInitialMode('creators');
+    setCurrentTab('outreach');
+    showToast(`Moved ${toAdd.length} creator${toAdd.length > 1 ? 's' : ''} to Outreach Queue!`, 'good');
   };
 
-  const handleClearApiKey = (keyName: string) => {
-    fetch('/api/keys', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ keyName })
-    }).finally(() => {
-      setApiKeys(prev => ({ ...prev, [keyName]: false }));
-      showToast(`${keyName.toUpperCase()} key cleared.`, 'info');
+  const handleBulkMoveMentionsToOutreach = (selectedMentions: Mention[]) => {
+    const existingIds = new Set(outreachQueue.map((i) => i.id));
+    const leadById = new Map(leads.map((l) => [l.id, l]));
+    const added: OutreachItem[] = [];
+
+    for (const m of selectedMentions) {
+      const cid = m.channelId || `chan_${m.videoId}`;
+      if (existingIds.has(cid)) continue;
+      existingIds.add(cid);
+
+      const matchedLead = leadById.get(cid);
+      const baseLead: Lead = matchedLead
+        ? {
+            ...matchedLead,
+            commentDraft: m.commentDraft || matchedLead.commentDraft,
+            topVideoUrl: m.videoUrl,
+            topVideoTitle: m.videoTitle,
+            hasAdsOrMonetization: matchedLead.hasAdsOrMonetization ?? m.hasAdsOrMonetization,
+          }
+        : {
+            id: cid,
+            channelName: m.channelName,
+            handle: `@${m.channelName.replace(/\s+/g, '').toLowerCase()}`,
+            subscribers: 0,
+            dailyViews: m.dailyViews || 0,
+            monthlyViews: (m.dailyViews || 0) * 30,
+            engagementRate: 0,
+            regionTier: 1,
+            country: 'US',
+            commercialIntent: m.hasAdsOrMonetization ? 'Monetized' : 'No Ads / Eligible for Sponsor Roster',
+            accessibility: 'No Email',
+            email: null,
+            emailConfidence: null,
+            score: m.evergreenScore || 85,
+            niche: m.category || lastQuery || 'YouTube',
+            verifiedMentions: m.hasAdsOrMonetization ? 1 : 0,
+            activeSponsors: m.brand && m.brand !== 'None (No Ads)' ? [m.brand] : [],
+            primaryType: m.type,
+            hasAdsOrMonetization: m.hasAdsOrMonetization,
+            isUntappedEvergreen: m.isUntappedEvergreen,
+            evergreenScore: m.evergreenScore,
+            topVideoId: m.videoId,
+            topVideoTitle: m.videoTitle,
+            topVideoUrl: m.videoUrl,
+            commentDraft: m.commentDraft,
+          };
+
+      added.push({
+        ...baseLead,
+        suggestedRate: computeSuggestedRate(baseLead),
+        confidence: baseLead.emailConfidence || 'Comment Outreach Ready',
+      });
+    }
+
+    if (added.length === 0) {
+      showToast('Channels for all selected videos are already in Outreach Queue.', 'info');
+      return;
+    }
+
+    setOutreachQueue((prev) => [...prev, ...added]);
+    setFunnelStage(3);
+    setOutreachInitialMode('creators');
+    setCurrentTab('outreach');
+    showToast(`Moved ${added.length} creator${added.length > 1 ? 's' : ''} (with comment drafts) to Outreach!`);
+  };
+
+  const handleExportLeadsCsv = (targetLeads: Lead[], label = 'results') => {
+    const headers = [
+      'Channel Name',
+      'Handle',
+      'Category / Niche',
+      'Subscribers',
+      'Daily Views',
+      'Email',
+      'Monetization Status',
+      'Linked Video Title',
+      'Linked Video URL',
+      'Fit Score',
+      'Evergreen Score',
+    ];
+    const rows = targetLeads.map((l) => [
+      l.channelName,
+      l.handle,
+      l.niche,
+      l.subscribers,
+      l.dailyViews,
+      l.email || 'None',
+      l.commercialIntent,
+      l.topVideoTitle || '',
+      l.topVideoUrl || '',
+      l.score,
+      l.evergreenScore || 0,
+    ]);
+    downloadCsvFile(`evergreen_leads_${label}`, headers, rows);
+    setFunnelStage(4);
+    showToast(`Exported ${targetLeads.length} channels to CSV!`);
+  };
+
+  const handleExportMentionsCsv = (targetMentions: Mention[], label = 'videos') => {
+    const headers = [
+      'Channel Name',
+      'Category',
+      'Brand Signal',
+      'Ad Type',
+      'Promo Code',
+      'Total Views',
+      'Daily Views',
+      'Published Date',
+      'Video Title',
+      'Video URL',
+      'Comment Outreach Draft',
+    ];
+    const rows = targetMentions.map((m) => [
+      m.channelName,
+      m.category || '',
+      m.brand,
+      m.type,
+      m.code || '',
+      m.viewCount || 0,
+      m.dailyViews || 0,
+      m.verifiedAt,
+      m.videoTitle,
+      m.videoUrl,
+      m.commentDraft,
+    ]);
+    downloadCsvFile(`evergreen_videos_${label}`, headers, rows);
+    showToast(`Exported ${targetMentions.length} videos to CSV!`);
+  };
+
+  const saveCustomSubsetReport = async (params: {
+    title: string;
+    reportType: SavedReport['reportType'];
+    category: string;
+    subLeads: Lead[];
+    subMentions: Mention[];
+  }) => {
+    const { title, reportType, category, subLeads, subMentions } = params;
+    if (subMentions.length === 0 && subLeads.length === 0) {
+      showToast('No videos or channels matched for this report.', 'info');
+      return;
+    }
+
+    let markdown = '';
+    try {
+      const res = await fetch('/api/reports/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: category,
+          reportTitle: title,
+          leads: subLeads.length > 0 ? subLeads : leads.slice(0, 20),
+          mentions: subMentions,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.reportMarkdown) {
+        markdown = data.reportMarkdown;
+      }
+    } catch {
+      // fallback below
+    }
+
+    if (!markdown) {
+      const totalViews = subMentions.reduce((s, m) => s + (m.viewCount || 0), 0);
+      markdown = `# ${title}\n\n## Overview\n- Category: ${category}\n- Channels: ${subLeads.length}\n- Videos Analyzed: ${
+        subMentions.length
+      }\n- Total Views Captured: ${totalViews.toLocaleString()}`;
+    }
+
+    const totalViews = subMentions.reduce((s, m) => s + (m.viewCount || 0), 0);
+    const estMonthlyReach = subLeads.reduce((s, l) => s + (l.dailyViews || 0) * 30, 0);
+
+    const newReport: SavedReport = {
+      id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      category,
+      reportType,
+      createdAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
+      channelsCount: subLeads.length || new Set(subMentions.map((m) => m.channelName)).size,
+      videosCount: subMentions.length,
+      totalViews,
+      estMonthlyReach,
+      markdown,
+      leads: subLeads,
+      mentions: subMentions,
+    };
+
+    setSavedReports((prev) => [newReport, ...prev]);
+    setActiveReportId(newReport.id);
+    setFunnelStage(4);
+    setCurrentTab('reports');
+    showToast(`Saved report "${title}"!`);
+  };
+
+  const handleGenerateAndSaveReport = async (params: {
+    title: string;
+    reportType: SavedReport['reportType'];
+    category: string;
+    dateWindow: DateWindow;
+  }) => {
+    const scopedMentions = mentions.filter((m) => {
+      const matchDate = matchesDateWindow(m.daysSincePublished, params.dateWindow);
+      const matchCat = params.category && params.category !== 'All Categories' ? m.category === params.category : true;
+      if (!matchDate || !matchCat) return false;
+      if (params.reportType === 'untapped_evergreen') return !m.hasAdsOrMonetization || m.type === 'unsponsored';
+      if (params.reportType === 'competitor_spend') return Boolean(m.hasAdsOrMonetization && m.type !== 'unsponsored');
+      return true;
+    });
+
+    const channelIdsInScope = new Set(scopedMentions.map((m) => m.channelId || m.channelName));
+    const scopedLeads = leads.filter((l) => channelIdsInScope.has(l.id) || channelIdsInScope.has(l.channelName));
+
+    await saveCustomSubsetReport({
+      title: params.title,
+      reportType: params.reportType,
+      category: params.category,
+      subLeads: scopedLeads,
+      subMentions: scopedMentions,
     });
   };
 
-  const handleExportCsv = () => {
-    const headers = ['Channel Name', 'Handle', 'Niche', 'Subscribers', 'Daily Views', 'Email', 'Region Tier', 'Fit Score'];
-    const rows = leads.map(l => [
-      `"${l.channelName}"`,
-      `"${l.handle}"`,
-      `"${l.niche}"`,
-      l.subscribers,
-      l.dailyViews,
-      `"${l.email || 'None'}"`,
-      l.regionTier,
-      l.score
-    ]);
-
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', 'evergreen_intel_leads.csv');
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    showToast('Exported leads dataset to CSV successfully!');
+  const handleBulkSaveMentionsToReport = (selectedMentions: Mention[], label: string) => {
+    const channelSet = new Set(selectedMentions.map((m) => m.channelId || m.channelName));
+    const matchedLeads = leads.filter((l) => channelSet.has(l.id) || channelSet.has(l.channelName));
+    saveCustomSubsetReport({
+      title: `${label} (${selectedMentions.length} Videos)`,
+      reportType: 'custom_selection',
+      category: label,
+      subLeads: matchedLeads,
+      subMentions: selectedMentions,
+    });
   };
 
-  const handleAddQueueTask = () => {
-    const newTask = {
-      id: `q_${Date.now().toString().slice(-4)}`,
-      requestType: Math.random() > 0.5 ? 'youtube_scrape' : 'tavily_enrich',
-      status: 'pending',
-      priority: 'high',
-      scheduledAt: new Date().toISOString().replace('T', ' ').substring(0, 16)
-    };
-    setApiQueue(prev => [newTask, ...prev]);
-    showToast('Successfully queued new discovery task!');
+  const handleBulkSaveLeadsToReport = (selectedLeads: Lead[], label: string) => {
+    const idSet = new Set(selectedLeads.map((l) => l.id));
+    const nameSet = new Set(selectedLeads.map((l) => l.channelName));
+    const matchedMentions = mentions.filter((m) => (m.channelId && idSet.has(m.channelId)) || nameSet.has(m.channelName));
+    saveCustomSubsetReport({
+      title: `${label} (${selectedLeads.length} Creators)`,
+      reportType: 'custom_selection',
+      category: label,
+      subLeads: selectedLeads,
+      subMentions: matchedMentions,
+    });
   };
 
-  const handleActivateStrategy = (id: string) => {
-    setStrategies(prev => prev.map(s => ({
-      ...s,
-      isActive: s.id === id
-    })));
-    showToast('Strategy campaign activated! Automated funnel running.');
-    setQuotas(q => ({ ...q, discovery_runs: q.discovery_runs + 1 }));
+  const handleAddQueueTask = async () => {
+    try {
+      const res = await fetch('/api/queue/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestType: 'youtube_scrape', priority: 'high', query: lastQuery || 'AI tools' }),
+      });
+      const data = await res.json();
+      if (data.queue) setApiQueue(data.queue);
+      showToast('Queued discovery task on server!');
+    } catch {
+      showToast('Could not connect to queue API', 'bad');
+    }
+  };
+
+  const handleRetryQueueTask = async (id: string) => {
+    try {
+      const res = await fetch('/api/queue/retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json();
+      if (data.queue) setApiQueue(data.queue);
+      showToast('Task marked pending for retry', 'info');
+    } catch {
+      showToast('Retry failed', 'bad');
+    }
+  };
+
+  const handleActivateStrategyAndSearch = (pack: StrategyPack) => {
+    setStrategies((prev) => prev.map((s) => ({ ...s, isActive: s.id === pack.id })));
+    const firstKeyword = pack.keywords[0] || pack.niche;
+    const region = pack.locations[0] || '';
+    handleRunFreshSearch({
+      query: firstKeyword,
+      regionCode: region,
+      order: 'relevance',
+      maxResults: 50,
+      dateWindow: 'all',
+      appendMode: true,
+    });
+  };
+
+  const handleFunnelStageClick = (stage: number) => {
+    setFunnelStage(stage);
+    if (stage === 1) setCurrentTab('dashboard');
+    if (stage === 2) setCurrentTab('mentions');
+    if (stage === 3) setCurrentTab('outreach');
+    if (stage === 4) setCurrentTab('reports');
   };
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
-      {/* Header & Navbar */}
       <Header
         currentTab={currentTab}
         onTabChange={setCurrentTab}
@@ -278,10 +727,39 @@ export default function App() {
         canInstall={Boolean(deferredPrompt)}
       />
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6">
+        {/* Global Fresh Search & 4-Stage Workflow Funnel */}
+        <FreshSearchPanel
+          onRunSearch={handleRunFreshSearch}
+          isSearching={isSearching}
+          lastQuery={lastQuery}
+          lastSource={lastSource}
+          lastWarning={lastWarning}
+          funnelStage={funnelStage}
+          onStageClick={handleFunnelStageClick}
+          totalVideosCount={mentions.length}
+          totalLeadsCount={leads.length}
+          nextPageToken={nextPageToken}
+          onClearDataset={handleClearDataset}
+        />
+
         {currentTab === 'dashboard' && (
-          <DashboardView leads={leads} cpmSettings={cpmSettings} quotas={quotas} />
+          <DashboardView
+            leads={leads}
+            mentions={mentions}
+            cpmSettings={cpmSettings}
+            quotas={quotas}
+            onQuickKeywordSearch={(kw) =>
+              handleRunFreshSearch({
+                query: kw,
+                regionCode: '',
+                order: 'relevance',
+                maxResults: 50,
+                dateWindow: 'all',
+                appendMode: true,
+              })
+            }
+          />
         )}
         {currentTab === 'leads' && (
           <LeadsView
@@ -289,78 +767,140 @@ export default function App() {
             cpmSettings={cpmSettings}
             onEnrich={handleEnrichLead}
             onQueueOutreach={handleQueueOutreach}
+            onBulkQueueOutreach={handleBulkQueueOutreach}
+            onBulkExportLeadsCsv={handleExportLeadsCsv}
+            onBulkSaveLeadsToReport={handleBulkSaveLeadsToReport}
           />
         )}
         {currentTab === 'mentions' && (
           <MentionsView
             mentions={mentions}
-            mentionsCount={quotas.mentions_tracked}
-            onCopySnippet={snippet => {
+            mentionsCount={mentions.length}
+            initialMode={mentionsInitialMode}
+            onCopySnippet={(snippet) => {
               navigator.clipboard.writeText(snippet);
-              showToast('Copied sponsor mention snippet to clipboard!');
+              showToast('Copied sponsor disclosure snippet!');
             }}
+            onUpdateCommentDraft={(mentionId, draft) => {
+              setMentions((prev) => prev.map((m) => (m.id === mentionId ? { ...m, commentDraft: draft } : m)));
+            }}
+            onCopyCommentDraft={(draft, channelName) => {
+              navigator.clipboard.writeText(draft);
+              showToast(`Cold outreach comment for ${channelName} copied! Paste it in the linked video.`);
+            }}
+            onBulkMoveToOutreach={handleBulkMoveMentionsToOutreach}
+            onBulkSaveToReport={handleBulkSaveMentionsToReport}
+            onExportSelectedMentionsCsv={(sel) => handleExportMentionsCsv(sel, lastQuery || 'selected_videos')}
           />
         )}
         {currentTab === 'market' && (
-          <MarketView quotas={quotas} />
+          <MarketView
+            leads={leads}
+            mentions={mentions}
+            quotas={quotas}
+            onJumpToUntapped={() => {
+              setMentionsInitialMode('untapped');
+              setCurrentTab('mentions');
+            }}
+            onJumpToBrandPitch={() => {
+              setOutreachInitialMode('brands');
+              setCurrentTab('outreach');
+            }}
+          />
         )}
         {currentTab === 'queue' && (
           <QueueView
             queue={apiQueue}
             rateLimits={rateLimits}
+            integrationStatus={integrationStatus}
             onAddQueueTask={handleAddQueueTask}
+            onRetryTask={handleRetryQueueTask}
           />
         )}
         {currentTab === 'strategy' && (
-          <StrategyView
-            strategies={strategies}
-            onActivate={handleActivateStrategy}
-          />
+          <StrategyView strategies={strategies} onActivateAndSearch={handleActivateStrategyAndSearch} />
         )}
-        {currentTab === 'ai' && (
-          <AiStudioView
-            apiKeys={apiKeys}
-            onSaveKey={handleSaveApiKey}
-            onClearKey={handleClearApiKey}
-          />
-        )}
+        {currentTab === 'ai' && <AiStudioView integrationStatus={integrationStatus} />}
         {currentTab === 'reports' && (
           <ReportsView
             leads={leads}
-            reportTemplates={reportTemplates}
-            onExportCsv={handleExportCsv}
+            mentions={mentions}
+            savedReports={savedReports}
+            activeReportId={activeReportId}
+            lastQuery={lastQuery}
+            onSelectReport={setActiveReportId}
+            onGenerateAndSaveReport={handleGenerateAndSaveReport}
+            onDeleteReport={(id) => {
+              setSavedReports((prev) => prev.filter((r) => r.id !== id));
+              if (activeReportId === id) setActiveReportId(null);
+              showToast('Deleted saved report.', 'info');
+            }}
+            onExportReportCsv={(rep) => {
+              if (rep.mentions.length > 0) {
+                handleExportMentionsCsv(rep.mentions, rep.title);
+              } else {
+                handleExportLeadsCsv(rep.leads, rep.title);
+              }
+            }}
+            onExportSessionCsv={() => handleExportLeadsCsv(leads, lastQuery || 'session_results')}
+            onCopyShareReport={(rep) => {
+              const shareText = `${rep.title}\nCategory: ${rep.category} | Channels: ${rep.channelsCount} | Videos: ${
+                rep.videosCount
+              } | Total Views: ${rep.totalViews.toLocaleString()}\n\n${rep.markdown}`;
+              navigator.clipboard.writeText(shareText).then(() => {
+                showToast(`Shareable summary for "${rep.title}" copied to clipboard!`);
+              });
+            }}
           />
         )}
         {currentTab === 'outreach' && (
           <OutreachView
             queue={outreachQueue}
-            onRemove={idx => {
-              setOutreachQueue(prev => prev.filter((_, i) => i !== idx));
+            leads={leads}
+            mentions={mentions}
+            initialMode={outreachInitialMode}
+            onRemove={(idx) => {
+              setOutreachQueue((prev) => prev.filter((_, i) => i !== idx));
               showToast('Removed channel from outreach queue', 'info');
             }}
-            onCopyPitch={item => {
-              const text = `Subject: Sponsorship Inquiry — Evergreen Intel Campaign\n\nHi ${item.channelName} Team,\n\nWe've tracked your recent videos and the high engagement around ${item.niche}. We are looking to book a 60-second dedicated integration for next month.\n\nCould you send over your current Q1 rate sheet and availability?\n\nBest regards,\nPartnerships Team`;
+            onCopyPitch={(item) => {
+              const isUntapped = !item.hasAdsOrMonetization;
+              const text = isUntapped
+                ? `Subject: Sponsor Roster Eligibility — ${item.channelName}\n\nHi ${item.channelName} Team,\n\nReally enjoyed "${
+                    item.topVideoTitle || item.niche
+                  }" (${item.topVideoUrl || ''}). Because of your strong organic views without an active sponsor, we'd love to add your channel to our vetted roster of creators eligible for paid brand sponsorships. Could you share your preferred contact or media kit?\n\nBest regards,\nPartnerships Team`
+                : `Subject: Sponsorship Inquiry — ${item.channelName}\n\nHi ${item.channelName} Team,\n\nWatched your video "${
+                    item.topVideoTitle || item.niche
+                  }" (${item.topVideoUrl || ''}). We're booking upcoming sponsor integrations and would love to add your channel to our active sponsor roster—could you share your current rate sheet?\n\nBest regards,\nPartnerships Team`;
               navigator.clipboard.writeText(text).then(() => {
-                showToast(`Pitch for ${item.channelName} copied to clipboard!`);
+                showToast(`Email pitch for ${item.channelName} copied!`);
               });
             }}
+            onCopyCommentDraft={(draft, channelName) => {
+              navigator.clipboard.writeText(draft);
+              showToast(`Comment draft for ${channelName} copied! Paste it in the linked video.`);
+            }}
+            onUpdateQueueComment={(idx, draft) => {
+              setOutreachQueue((prev) => prev.map((item, i) => (i === idx ? { ...item, commentDraft: draft } : item)));
+            }}
+            onExportBrandPackageCsv={(brandName, targetVideos) =>
+              handleExportMentionsCsv(targetVideos, `brand_pitch_${brandName}`)
+            }
+            onNotify={showToast}
           />
         )}
         {currentTab === 'settings' && (
           <SettingsView
             cpmSettings={cpmSettings}
-            onSaveCpm={newCpm => {
+            onSaveCpm={(newCpm) => {
               setCpmSettings(newCpm);
-              showToast('CPM valuation benchmarks updated successfully!');
+              showToast('CPM valuation benchmarks updated!');
             }}
-            apiKeys={apiKeys}
-            onSaveKey={handleSaveApiKey}
-            onClearKey={handleClearApiKey}
+            integrationStatus={integrationStatus}
           />
         )}
       </main>
 
-      {/* Toast Notifications */}
       <ToastContainer toasts={toasts} />
     </div>
   );

@@ -1,92 +1,445 @@
-import React from 'react';
-import { FileText, Download, Printer, ShieldCheck } from 'lucide-react';
-import { Lead, ReportTemplate } from '../types';
+import React, { useState, useMemo } from 'react';
+import {
+  FileText,
+  Download,
+  Printer,
+  Sparkles,
+  Loader2,
+  ExternalLink,
+  Share2,
+  Check,
+  Trash2,
+  ArrowUpDown,
+  Filter,
+  Calendar,
+} from 'lucide-react';
+import { Lead, Mention, SavedReport, DateWindow } from '../types';
 
 interface ReportsViewProps {
   leads: Lead[];
-  reportTemplates: ReportTemplate[];
-  onExportCsv: () => void;
+  mentions: Mention[];
+  savedReports: SavedReport[];
+  activeReportId: string | null;
+  lastQuery: string;
+  onSelectReport: (id: string) => void;
+  onGenerateAndSaveReport: (params: {
+    title: string;
+    reportType: SavedReport['reportType'];
+    category: string;
+    dateWindow: DateWindow;
+  }) => Promise<void>;
+  onDeleteReport: (id: string) => void;
+  onExportReportCsv: (report: SavedReport) => void;
+  onExportSessionCsv: () => void;
+  onCopyShareReport: (report: SavedReport) => void;
 }
 
-export const ReportsView: React.FC<ReportsViewProps> = ({ leads, reportTemplates, onExportCsv }) => {
-  const totalReach = leads.reduce((s, l) => s + l.dailyViews, 0);
+// Safe lightweight Markdown renderer without dangerouslySetInnerHTML
+function renderSafeMarkdown(md: string) {
+  const lines = md.split(/\r?\n/);
+  return (
+    <div className="space-y-2.5 text-sm text-slate-200 leading-relaxed">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} className="h-1" />;
+        if (trimmed.startsWith('### ')) {
+          return (
+            <h4 key={i} className="text-sm font-bold text-cyan-300 pt-2">
+              {trimmed.slice(4)}
+            </h4>
+          );
+        }
+        if (trimmed.startsWith('## ')) {
+          return (
+            <h3 key={i} className="text-base font-bold text-blue-300 pt-3 border-b border-slate-800/70 pb-1">
+              {trimmed.slice(3)}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith('# ')) {
+          return (
+            <h2 key={i} className="text-lg font-black text-white pt-1">
+              {trimmed.slice(2)}
+            </h2>
+          );
+        }
+        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-2">
+              <span className="text-blue-400 font-bold mt-0.5">•</span>
+              <span className="break-words">{trimmed.slice(2)}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={i} className="break-words">
+            {trimmed}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+export const ReportsView: React.FC<ReportsViewProps> = ({
+  leads,
+  mentions,
+  savedReports,
+  activeReportId,
+  lastQuery,
+  onSelectReport,
+  onGenerateAndSaveReport,
+  onDeleteReport,
+  onExportReportCsv,
+  onExportSessionCsv,
+  onCopyShareReport,
+}) => {
+  const [title, setTitle] = useState('');
+  const [reportType, setReportType] = useState<SavedReport['reportType']>('full_market');
+  const [genCategory, setGenCategory] = useState('');
+  const [genDateWindow, setGenDateWindow] = useState<DateWindow>('all');
+  const [generating, setGenerating] = useState(false);
+
+  // Saved Reports List Filtering & Sorting
+  const [listCategoryFilter, setListCategoryFilter] = useState('');
+  const [listSortBy, setListSortBy] = useState<'newest' | 'views' | 'channels' | 'title'>('newest');
+  const [sharedId, setSharedId] = useState<string | null>(null);
+
+  const sessionCategories = useMemo(
+    () => Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[],
+    [mentions]
+  );
+
+  const reportCategories = useMemo(
+    () => Array.from(new Set(savedReports.map((r) => r.category).filter(Boolean))),
+    [savedReports]
+  );
+
+  const filteredReports = useMemo(() => {
+    const list = savedReports.filter((r) => (listCategoryFilter ? r.category === listCategoryFilter : true));
+    if (listSortBy === 'views') {
+      return [...list].sort((a, b) => b.totalViews - a.totalViews);
+    }
+    if (listSortBy === 'channels') {
+      return [...list].sort((a, b) => b.channelsCount - a.channelsCount);
+    }
+    if (listSortBy === 'title') {
+      return [...list].sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [savedReports, listCategoryFilter, listSortBy]);
+
+  const activeReport =
+    savedReports.find((r) => r.id === activeReportId) || filteredReports[0] || savedReports[0] || null;
+
+  const handleCreateReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGenerating(true);
+    try {
+      await onGenerateAndSaveReport({
+        title: title.trim() || `${genCategory || lastQuery || 'YouTube'} — ${reportType.replace('_', ' ')}`,
+        reportType,
+        category: genCategory || lastQuery || 'All Categories',
+        dateWindow: genDateWindow,
+      });
+      setTitle('');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const formatViews = (v: number) => {
+    if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+    return String(v);
+  };
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <FileText className="w-5 h-5 text-emerald-400" />
-            <h2 className="text-xl font-bold text-white">Executive Intelligence Report Templates</h2>
+      {/* Header + Generator Bar */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <FileText className="w-5 h-5 text-emerald-400" />
+              <h2 className="text-lg sm:text-xl font-bold text-white">Selectable Intelligence Reports Hub</h2>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-400 mt-1">
+              Build live reports from any category, date range, or bulk video selection — sort, preview, share, or export CSV/PDF.
+            </p>
           </div>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Package verified creator lists, competitor share of voice, and rate cards into branded PDF &amp; CSV briefings ready to monetize.
-          </p>
+
+          <button
+            onClick={onExportSessionCsv}
+            disabled={leads.length === 0}
+            className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all disabled:opacity-50 shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>Export Full Session CSV ({leads.length})</span>
+          </button>
         </div>
-        <div className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-sm font-semibold">
-          {reportTemplates.length} Templates Ready
-        </div>
+
+        {/* Report Builder Form */}
+        <form onSubmit={handleCreateReport} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-4 border-t border-slate-800/80">
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Report title (optional)..."
+            className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+          />
+
+          <select
+            value={reportType}
+            onChange={(e) => setReportType(e.target.value as any)}
+            className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
+          >
+            <option value="full_market">Full Market Briefing</option>
+            <option value="untapped_evergreen">Untapped Evergreen (No Ads)</option>
+            <option value="competitor_spend">Competitor Ad Spend Audit</option>
+          </select>
+
+          <select
+            value={genCategory}
+            onChange={(e) => setGenCategory(e.target.value)}
+            className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
+          >
+            <option value="">All Categories</option>
+            {sessionCategories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1.5 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5">
+            <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <select
+              value={genDateWindow}
+              onChange={(e) => setGenDateWindow(e.target.value as DateWindow)}
+              className="w-full bg-transparent text-xs text-white focus:outline-none"
+            >
+              <option value="all" className="bg-slate-900">All Dates</option>
+              <option value="30d" className="bg-slate-900">Last 30 Days</option>
+              <option value="60d" className="bg-slate-900">Last 60 Days</option>
+              <option value="90d" className="bg-slate-900">Last 90 Days</option>
+              <option value="older_90d" className="bg-slate-900">90+ Days Archive</option>
+            </select>
+          </div>
+
+          <button
+            type="submit"
+            disabled={generating || mentions.length === 0}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+          >
+            {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>{generating ? 'Saving...' : 'Generate & Save Report'}</span>
+          </button>
+        </form>
       </div>
 
-      {/* KPI Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
-          <div className="text-xs font-medium uppercase tracking-wider text-slate-400">Available Templates</div>
-          <div className="text-2xl font-black text-white mt-1">{reportTemplates.length}</div>
-          <div className="text-xs text-emerald-400 mt-1 font-medium">Ready for brand presentation &amp; sale</div>
-        </div>
-        <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
-          <div className="text-xs font-medium uppercase tracking-wider text-slate-400">Analyzed Reach Volume</div>
-          <div className="text-2xl font-black text-white mt-1">{(totalReach * 30 / 1000000).toFixed(1)}M</div>
-          <div className="text-xs text-slate-400 mt-1">Top {leads.length} Channels</div>
-        </div>
-        <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
-          <div className="text-xs font-medium uppercase tracking-wider text-slate-400">Export Standard</div>
-          <div className="text-2xl font-black text-white mt-1">PDF + CSV</div>
-          <div className="text-xs text-slate-400 mt-1">Executive commercial tier</div>
-        </div>
-      </div>
+      {/* Main Split View: Selectable Saved Reports List + Active Report Viewer */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: Saved Reports Selector (4 cols) */}
+        <div className="lg:col-span-4 bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-white">Saved Reports ({filteredReports.length})</h3>
+          </div>
 
-      {/* Report Templates Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {reportTemplates.map(tpl => (
-          <div key={tpl.id} className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 flex flex-col justify-between shadow-sm">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {tpl.category}
-                </span>
-                <span className="font-mono text-base font-black text-blue-400">{tpl.price}</span>
-              </div>
-
-              <h3 className="text-lg font-bold text-white">{tpl.title}</h3>
-              <p className="text-xs text-slate-300 leading-relaxed">{tpl.description}</p>
-
-              <div className="text-xs text-slate-400 space-y-1 pt-2">
-                <div>Channels Analyzed: <strong className="text-slate-200">{tpl.channelsCount}</strong></div>
-                <div>Benchmark CPM: <strong className="text-slate-200">${tpl.benchmarkCpm.toFixed(2)}</strong></div>
-              </div>
+          {/* Sort & Categorize Saved Reports */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2">
+              <Filter className="w-3 h-3 text-slate-400 shrink-0" />
+              <select
+                value={listCategoryFilter}
+                onChange={(e) => setListCategoryFilter(e.target.value)}
+                className="w-full bg-transparent text-[11px] text-white focus:outline-none"
+              >
+                <option value="" className="bg-slate-900">All Categories</option>
+                {reportCategories.map((c) => (
+                  <option key={c} value={c} className="bg-slate-900">
+                    {c}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <div className="flex items-center gap-2 pt-6 mt-6 border-t border-slate-800">
-              <button
-                onClick={() => window.print()}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition-all"
+            <div className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2">
+              <ArrowUpDown className="w-3 h-3 text-slate-400 shrink-0" />
+              <select
+                value={listSortBy}
+                onChange={(e) => setListSortBy(e.target.value as any)}
+                className="w-full bg-transparent text-[11px] text-white focus:outline-none"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print PDF</span>
-              </button>
-              <button
-                onClick={onExportCsv}
-                className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all px-3"
-                title="Download CSV"
-              >
-                <Download className="w-3.5 h-3.5" />
-              </button>
+                <option value="newest" className="bg-slate-900">Newest</option>
+                <option value="views" className="bg-slate-900">Most Views</option>
+                <option value="channels" className="bg-slate-900">Most Channels</option>
+                <option value="title" className="bg-slate-900">Title A–Z</option>
+              </select>
             </div>
           </div>
-        ))}
+
+          {filteredReports.length === 0 ? (
+            <div className="p-6 rounded-xl bg-slate-950/50 border border-slate-800 text-center text-xs text-slate-400">
+              No saved reports yet. Search YouTube above and click <strong className="text-white">&quot;Generate &amp; Save Report&quot;</strong> or select videos in Video Explorer to create one.
+            </div>
+          ) : (
+            <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-1">
+              {filteredReports.map((rep) => {
+                const isSelected = activeReport?.id === rep.id;
+                return (
+                  <button
+                    key={rep.id}
+                    type="button"
+                    onClick={() => onSelectReport(rep.id)}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all space-y-2 ${
+                      isSelected
+                        ? 'bg-blue-600/15 border-blue-500/50 shadow-sm'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="font-bold text-xs sm:text-sm text-white line-clamp-2">{rep.title}</div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/20">
+                        {rep.category}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 capitalize">
+                        {rep.reportType.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>
+                        {rep.channelsCount} ch · {rep.videosCount} vid · {formatViews(rep.totalViews)} views
+                      </span>
+                      <span>{rep.createdAt.substring(0, 10)}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Active Selected Report Viewer (8 cols) */}
+        <div className="lg:col-span-8 space-y-5">
+          {!activeReport ? (
+            <div className="bg-slate-900/40 border border-slate-800 rounded-2xl p-12 text-center">
+              <FileText className="w-10 h-10 text-slate-500 mx-auto mb-3" />
+              <h3 className="text-lg font-bold text-white">Select or Generate a Report</h3>
+              <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
+                Generate a report above or bulk-select videos/leads in Explorer to save a custom intelligence briefing you can share and export anytime.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {/* Report Actions Toolbar */}
+              <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
+                    Selected Report · {activeReport.category}
+                  </div>
+                  <h3 className="text-lg font-bold text-white truncate mt-0.5">{activeReport.title}</h3>
+                  <div className="text-xs text-slate-400 mt-0.5">Created {activeReport.createdAt}</div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <button
+                    onClick={() => {
+                      onCopyShareReport(activeReport);
+                      setSharedId(activeReport.id);
+                      setTimeout(() => setSharedId(null), 2000);
+                    }}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all"
+                  >
+                    {sharedId === activeReport.id ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                    <span>{sharedId === activeReport.id ? 'Share Text Copied!' : 'Share Summary'}</span>
+                  </button>
+
+                  <button
+                    onClick={() => onExportReportCsv(activeReport)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+
+                  <button
+                    onClick={() => window.print()}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>PDF</span>
+                  </button>
+
+                  <button
+                    onClick={() => onDeleteReport(activeReport.id)}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/20 hover:text-rose-400 text-slate-400 border border-slate-700 transition-all"
+                    title="Delete saved report"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* KPI Strip for Selected Report */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="text-[11px] text-slate-400 uppercase font-medium">Channels</div>
+                  <div className="text-xl font-black text-white mt-1">{activeReport.channelsCount}</div>
+                </div>
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="text-[11px] text-slate-400 uppercase font-medium">Videos</div>
+                  <div className="text-xl font-black text-white mt-1">{activeReport.videosCount}</div>
+                </div>
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="text-[11px] text-slate-400 uppercase font-medium">Total Views</div>
+                  <div className="text-xl font-black text-white mt-1">{formatViews(activeReport.totalViews)}</div>
+                </div>
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
+                  <div className="text-[11px] text-slate-400 uppercase font-medium">Est. Monthly Reach</div>
+                  <div className="text-xl font-black text-emerald-400 mt-1">
+                    {formatViews(activeReport.estMonthlyReach)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Briefing Body */}
+              <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6">
+                {renderSafeMarkdown(activeReport.markdown)}
+              </div>
+
+              {/* Factual Reference Ledger */}
+              <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 overflow-hidden">
+                <div className="p-4 sm:p-5 border-b border-slate-800 font-bold text-white text-sm">
+                  Factual Reference Ledger ({activeReport.mentions.length} Linked Videos)
+                </div>
+                <div className="divide-y divide-slate-800/60 max-h-[420px] overflow-y-auto">
+                  {activeReport.mentions.map((m) => (
+                    <div key={m.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm">
+                      <div className="min-w-0">
+                        <div className="font-bold text-white truncate">
+                          {m.channelName} — {m.videoTitle}
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          Brand: {m.brand} · {(m.viewCount || 0).toLocaleString()} views · {m.verifiedAt}
+                        </div>
+                      </div>
+                      <a
+                        href={m.videoUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-400 hover:text-blue-300 shrink-0"
+                      >
+                        <span>Watch Video</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

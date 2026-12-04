@@ -1,21 +1,17 @@
 import React, { useState } from 'react';
-import { CpmSettings, ApiKeys } from '../types';
-import { Settings, Sliders, Key, Save, CheckCircle } from 'lucide-react';
+import { CpmSettings, IntegrationStatus } from '../types';
+import { Settings, Sliders, Save, CheckCircle, ShieldCheck } from 'lucide-react';
 
 interface SettingsViewProps {
   cpmSettings: CpmSettings;
   onSaveCpm: (settings: CpmSettings) => void;
-  apiKeys: ApiKeys;
-  onSaveKey: (keyName: string, keyValue: string) => void;
-  onClearKey: (keyName: string) => void;
+  integrationStatus: IntegrationStatus;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   cpmSettings,
   onSaveCpm,
-  apiKeys,
-  onSaveKey,
-  onClearKey
+  integrationStatus,
 }) => {
   const [tier1Min, setTier1Min] = useState(cpmSettings.tier1Min);
   const [tier1Max, setTier1Max] = useState(cpmSettings.tier1Max);
@@ -24,14 +20,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [tier3Min, setTier3Min] = useState(cpmSettings.tier3Min);
   const [tier3Max, setTier3Max] = useState(cpmSettings.tier3Max);
 
-  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({
-    gemini: '',
-    groq: '',
-    youtube: '',
-    search: '',
-    outreach: ''
-  });
-
   const handleSaveCpmClick = () => {
     onSaveCpm({
       tier1Min: Number(tier1Min),
@@ -39,17 +27,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       tier2Min: Number(tier2Min),
       tier2Max: Number(tier2Max),
       tier3Min: Number(tier3Min),
-      tier3Max: Number(tier3Max)
+      tier3Max: Number(tier3Max),
     });
   };
-
-  const keyConfigs = [
-    { id: 'gemini', name: 'Gemini API Key', placeholder: 'AIzaSy… paste your Gemini API key here', group: 'AI', defaultModel: true },
-    { id: 'groq', name: 'Groq API Key', placeholder: 'gsk_… paste your Groq API key here', group: 'AI' },
-    { id: 'youtube', name: 'YouTube API Key', placeholder: 'AIzaSy… paste your YouTube API key here', group: 'Discovery' },
-    { id: 'search', name: 'Search API Key', placeholder: 'sk-... paste your search API key here', group: 'Search' },
-    { id: 'outreach', name: 'Outreach API Key', placeholder: 'sk-... paste your outreach API key here', group: 'Outreach' }
-  ];
 
   return (
     <div className="space-y-6">
@@ -61,7 +41,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <h2 className="text-xl font-bold text-white">Engine Settings &amp; CPM Benchmarks</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Configure regional valuation rate benchmarks and server-side API keys.
+            Configure regional CPM valuation rate benchmarks and review environment integration readiness.
           </p>
         </div>
       </div>
@@ -88,14 +68,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="number"
                   step="0.5"
                   value={tier1Min}
-                  onChange={e => setTier1Min(Number(e.target.value))}
+                  onChange={(e) => setTier1Min(Number(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
                 <input
                   type="number"
                   step="0.5"
                   value={tier1Max}
-                  onChange={e => setTier1Max(Number(e.target.value))}
+                  onChange={(e) => setTier1Max(Number(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -116,14 +96,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="number"
                   step="0.5"
                   value={tier2Min}
-                  onChange={e => setTier2Min(Number(e.target.value))}
+                  onChange={(e) => setTier2Min(Number(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
                 <input
                   type="number"
                   step="0.5"
                   value={tier2Max}
-                  onChange={e => setTier2Max(Number(e.target.value))}
+                  onChange={(e) => setTier2Max(Number(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -144,14 +124,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   type="number"
                   step="0.1"
                   value={tier3Min}
-                  onChange={e => setTier3Min(Number(e.target.value))}
+                  onChange={(e) => setTier3Min(Number(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
                 <input
                   type="number"
                   step="0.1"
                   value={tier3Max}
-                  onChange={e => setTier3Max(Number(e.target.value))}
+                  onChange={(e) => setTier3Max(Number(e.target.value))}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -170,62 +150,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
-      {/* API Key Management */}
+      {/* Server Environment Secrets Status */}
       <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 space-y-4">
         <div className="flex items-center gap-2">
-          <Key className="w-5 h-5 text-indigo-400" />
-          <h3 className="text-base font-bold text-white">Server-Side API Key Management</h3>
+          <ShieldCheck className="w-5 h-5 text-emerald-400" />
+          <h3 className="text-base font-bold text-white">Environment Secrets &amp; Deployment Readiness</h3>
         </div>
+        <p className="text-xs text-slate-400">
+          API credentials are kept strictly server-side via environment variables (Settings → Secrets or Vercel Environment Variables).
+        </p>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {keyConfigs.map(k => {
-            const isSet = apiKeys[k.id];
-            return (
-              <div key={k.id} className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-white flex items-center gap-2">
-                    {k.name}
-                    {k.defaultModel && <span className="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-blue-500/20 text-blue-300">Default</span>}
-                  </span>
-                  <span className="text-xs text-slate-400">{k.group}</span>
-                </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-1">
+            <div className="text-sm font-bold text-white">YOUTUBE_API_KEY</div>
+            <div className={`text-xs flex items-center gap-1.5 ${integrationStatus.youtube ? 'text-emerald-400' : 'text-amber-300'}`}>
+              <CheckCircle className="w-3.5 h-3.5" />
+              <span>{integrationStatus.youtube ? 'Configured on Server' : 'Not set (using oEmbed verified search)'}</span>
+            </div>
+          </div>
 
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    value={keyInputs[k.id] || ''}
-                    onChange={e => setKeyInputs({ ...keyInputs, [k.id]: e.target.value })}
-                    placeholder={k.placeholder}
-                    className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-blue-500"
-                  />
-                  <button
-                    onClick={() => {
-                      if (keyInputs[k.id]) {
-                        onSaveKey(k.id, keyInputs[k.id]);
-                        setKeyInputs({ ...keyInputs, [k.id]: '' });
-                      }
-                    }}
-                    className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-all"
-                  >
-                    Save
-                  </button>
-                  {isSet && (
-                    <button
-                      onClick={() => onClearKey(k.id)}
-                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition-all"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-1">
+            <div className="text-sm font-bold text-white">GEMINI_API_KEY</div>
+            <div className={`text-xs flex items-center gap-1.5 ${integrationStatus.gemini ? 'text-emerald-400' : 'text-rose-400'}`}>
+              <CheckCircle className="w-3.5 h-3.5" />
+              <span>{integrationStatus.gemini ? 'Configured on Server' : 'Not set in Secrets'}</span>
+            </div>
+          </div>
 
-                <div className={`text-xs flex items-center gap-1.5 ${isSet ? 'text-emerald-400' : 'text-slate-400'}`}>
-                  {isSet ? <CheckCircle className="w-3.5 h-3.5" /> : '○'}
-                  <span>{isSet ? 'Stored securely server-side (masked)' : 'Unset — using simulated high-fidelity fallback'}</span>
-                </div>
-              </div>
-            );
-          })}
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 space-y-1">
+            <div className="text-sm font-bold text-white">TAVILY_API_KEY</div>
+            <div className={`text-xs flex items-center gap-1.5 ${integrationStatus.tavily ? 'text-emerald-400' : 'text-slate-400'}`}>
+              <CheckCircle className="w-3.5 h-3.5" />
+              <span>{integrationStatus.tavily ? 'Configured on Server' : 'Optional (using Grounded Search)'}</span>
+            </div>
+          </div>
         </div>
       </div>
     </div>

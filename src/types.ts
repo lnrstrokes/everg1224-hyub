@@ -1,5 +1,6 @@
 export type TabType = 'dashboard' | 'leads' | 'mentions' | 'market' | 'queue' | 'strategy' | 'ai' | 'reports' | 'outreach' | 'settings';
 export type ViewMode = 'table' | 'cards';
+export type DateWindow = 'all' | '30d' | '60d' | '90d' | 'older_90d';
 
 export interface Lead {
   id: string;
@@ -20,22 +21,60 @@ export interface Lead {
   verifiedMentions: number;
   activeSponsors: string[];
   primaryType: string;
+  hasAdsOrMonetization?: boolean;
+  isUntappedEvergreen?: boolean;
+  evergreenScore?: number;
+  topVideoId?: string;
+  topVideoTitle?: string;
+  topVideoUrl?: string;
+  publishedAt?: string;
+  daysSincePublished?: number;
+  commentDraft?: string;
+  source?: string;
   dynamicScore?: number;
 }
 
 export interface Mention {
   id: string;
   brand: string;
+  category?: string;
   channelName: string;
+  channelId?: string;
   videoTitle: string;
   videoId: string;
+  videoUrl: string;
+  thumbnailUrl?: string;
   timestampSeconds: number;
   timestampFormatted: string;
-  type: 'sponsored_video' | 'ad_read' | 'affiliate' | 'product_placement' | 'co_branding';
+  hasExplicitTimestamp?: boolean;
+  type: 'sponsored_video' | 'ad_read' | 'affiliate' | 'product_placement' | 'co_branding' | 'unsponsored';
   code: string | null;
   snippet: string;
   location: string;
   verifiedAt: string;
+  viewCount?: number;
+  dailyViews?: number;
+  daysSincePublished?: number;
+  hasAdsOrMonetization?: boolean;
+  isUntappedEvergreen?: boolean;
+  evergreenScore?: number;
+  commentDraft: string;
+  source?: string;
+}
+
+export interface SavedReport {
+  id: string;
+  title: string;
+  category: string;
+  reportType: 'full_market' | 'untapped_evergreen' | 'competitor_spend' | 'custom_selection';
+  createdAt: string;
+  channelsCount: number;
+  videosCount: number;
+  totalViews: number;
+  estMonthlyReach: number;
+  markdown: string;
+  leads: Lead[];
+  mentions: Mention[];
 }
 
 export interface ApiQueueItem {
@@ -43,7 +82,9 @@ export interface ApiQueueItem {
   requestType: 'youtube_scrape' | 'tavily_enrich' | 'gemini_query';
   status: 'pending' | 'processing' | 'complete' | 'failed';
   priority: 'high' | 'normal' | 'low';
+  query?: string;
   scheduledAt: string;
+  completedAt?: string;
   errorMessage?: string;
 }
 
@@ -59,14 +100,10 @@ export interface StrategyPack {
   description: string;
 }
 
-export interface ReportTemplate {
-  id: string;
-  title: string;
-  category: string;
-  channelsCount: number;
-  benchmarkCpm: number;
-  price: string;
-  description: string;
+export interface NichePack {
+  name: string;
+  density: number;
+  sampleKeywords: string[];
 }
 
 export interface CpmSettings {
@@ -84,11 +121,8 @@ export interface Quotas {
   discovery_runs: number;
 }
 
-export interface ApiKeys {
+export interface IntegrationStatus {
   gemini: boolean;
-  groq: boolean;
   youtube: boolean;
-  search: boolean;
-  outreach: boolean;
-  [key: string]: boolean;
+  tavily: boolean;
 }
