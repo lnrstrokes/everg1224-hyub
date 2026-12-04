@@ -173,22 +173,25 @@ async function fetchYouTubeWithFailover(
   return { ok: false, status: lastStatus, data: lastData, usedKeyLabel: lastLabel };
 }
 
-// Helper: parse timestamps from real YouTube video descriptions
-function parseRealTimestamps(description: string): Array<{ seconds: number; formatted: string; label: string }> {
+// Helper: parse timestamps from real YouTube video descriptions & top comments
+function parseRealTimestamps(text: string): Array<{ seconds: number; formatted: string; label: string }> {
   const results: Array<{ seconds: number; formatted: string; label: string }> = [];
-  const regex = /(?:^|\n|\s)(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s*[-–—:|]?\s*([^\n\r]{2,90})/g;
+  const seenSeconds = new Set<number>();
+  const regex = /(?:^|\n|\s|[\[(])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[\])])?\s*[-–—:|)]?\s*([^\n\r]{0,90})/g;
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(description)) !== null) {
+  while ((match = regex.exec(text)) !== null) {
     const hours = match[1] ? parseInt(match[1], 10) : 0;
     const mins = parseInt(match[2], 10);
     const secs = parseInt(match[3], 10);
     if (mins >= 60 || secs >= 60) continue;
     const totalSeconds = hours * 3600 + mins * 60 + secs;
+    if (totalSeconds <= 0 || seenSeconds.has(totalSeconds)) continue;
+    seenSeconds.add(totalSeconds);
     const formatted =
       hours > 0
         ? `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
         : `${mins}:${String(secs).padStart(2, '0')}`;
-    const label = match[4].trim();
+    const label = (match[4] || '').trim();
     results.push({ seconds: totalSeconds, formatted, label });
   }
   return results;
@@ -661,10 +664,12 @@ app.post('/api/youtube/search', async (req, res) => {
         const combinedText = `${description}\n${topComments.join('\n')}\n${chanDescription}`;
 
         const signals = extractCommercialSignals(combinedText, hasPaidPlacement);
-        const timestamps = parseRealTimestamps(description);
+        const timestamps = parseRealTimestamps(`${description}\n${topComments.join('\n')}`);
 
         const sponsorChapter = timestamps.find((t) =>
-          /sponsor|ad|partner|promo|notion|vpn|skillshare|brilliant|offer|deal|thanks/i.test(t.label)
+          /sponsor|ad\b|ads\b|partner|promo|notion|vpn|skillshare|brilliant|offer|deal|thanks|hostinger|code/i.test(
+            t.label
+          )
         );
         const chosenTimestamp = sponsorChapter || timestamps[0] || null;
         const timestampSeconds = chosenTimestamp ? chosenTimestamp.seconds : 0;

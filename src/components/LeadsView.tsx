@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Lead, ViewMode, CpmSettings, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
+import { detectAgencyNetworks, calculateVelocityRatio, AgencyNetwork } from '../utils/intelligence';
 import {
   Search,
   LayoutGrid,
@@ -17,14 +18,18 @@ import {
   Send,
   FileText,
   Calendar,
+  Building2,
+  Flame,
+  Loader2,
 } from 'lucide-react';
 
 interface LeadsViewProps {
   leads: Lead[];
   cpmSettings: CpmSettings;
   onEnrich: (leadId: string, channelName: string, handle: string) => Promise<void>;
-  onQueueOutreach: (lead: Lead) => void;
-  onBulkQueueOutreach: (selectedLeads: Lead[]) => void;
+  onBulkEnrich: (selectedLeads: Lead[]) => Promise<void>;
+  onQueueOutreach: (lead: Lead, customNote?: string) => void;
+  onBulkQueueOutreach: (selectedLeads: Lead[], bundleLabel?: string) => void;
   onBulkExportLeadsCsv: (selectedLeads: Lead[], label: string) => void;
   onBulkSaveLeadsToReport: (selectedLeads: Lead[], label: string) => void;
 }
@@ -33,15 +38,17 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   leads,
   cpmSettings,
   onEnrich,
+  onBulkEnrich,
   onQueueOutreach,
   onBulkQueueOutreach,
   onBulkExportLeadsCsv,
   onBulkSaveLeadsToReport,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortBy, setSortBy] = useState<'score' | 'evergreen' | 'velocity' | 'subscribers' | 'intent' | 'access'>('score');
+  const [sortBy, setSortBy] = useState<'score' | 'evergreen' | 'velocity' | 'velocityRatio' | 'subscribers' | 'intent' | 'access'>('score');
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [enrichingId, setEnrichingId] = useState<string | null>(null);
+  const [bulkEnriching, setBulkEnriching] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   // Advanced Filters
@@ -49,7 +56,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [monetizationFilter, setMonetizationFilter] = useState<'all' | 'sponsored' | 'untapped'>('all');
   const [locationFilter, setLocationFilter] = useState('');
-  const [minScoreFilter, setMinScoreFilter] = useState(0);
+  const [velocityFilter, setVelocityFilter] = useState('');
   const [emailStatusFilter, setEmailStatusFilter] = useState('');
   const [minVelocityFilter, setMinVelocityFilter] = useState(0);
 
@@ -79,6 +86,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
       lead.channelName.toLowerCase().includes(q) ||
       lead.niche.toLowerCase().includes(q) ||
       lead.handle.toLowerCase().includes(q) ||
+      (lead.email && lead.email.toLowerCase().includes(q)) ||
       (lead.topVideoTitle && lead.topVideoTitle.toLowerCase().includes(q)) ||
       (lead.activeSponsors && lead.activeSponsors.some((s) => s.toLowerCase().includes(q)));
 
@@ -91,17 +99,29 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
         ? Boolean(lead.hasAdsOrMonetization)
         : !lead.hasAdsOrMonetization;
     const matchLocation = locationFilter ? lead.regionTier.toString() === locationFilter : true;
-    const matchScore = lead.score >= minScoreFilter;
-    const matchEmail = emailStatusFilter === 'verified' ? Boolean(lead.email) : true;
+    const velInfo = calculateVelocityRatio(lead);
+    const matchVelHealth = velocityFilter ? velInfo.label === velocityFilter : true;
+    const matchEmail =
+      emailStatusFilter === 'verified'
+        ? Boolean(lead.email)
+        : emailStatusFilter === 'missing'
+        ? !lead.email
+        : true;
     const matchVelocity = lead.dailyViews >= minVelocityFilter;
 
-    return matchSearch && matchNiche && matchDate && matchMonetization && matchLocation && matchScore && matchEmail && matchVelocity;
+    return matchSearch && matchNiche && matchDate && matchMonetization && matchLocation && matchVelHealth && matchEmail && matchVelocity;
   });
 
   if (sortBy === 'score') {
     filtered = [...filtered].sort((a, b) => b.score - a.score);
   } else if (sortBy === 'evergreen') {
     filtered = [...filtered].sort((a, b) => (b.evergreenScore || 0) - (a.evergreenScore || 0));
+  } else if (sortBy === 'velocityRatio') {
+    filtered = [...filtered].sort((a, b) => {
+      const ra = a.subscribers > 0 ? a.dailyViews / a.subscribers : a.dailyViews / 10000;
+      const rb = b.subscribers > 0 ? b.dailyViews / b.subscribers : b.dailyViews / 10000;
+      return rb - ra;
+    });
   } else if (sortBy === 'subscribers') {
     filtered = [...filtered].sort((a, b) => (b.subscribers || 0) - (a.subscribers || 0));
   } else if (sortBy === 'intent') {
@@ -111,6 +131,20 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   } else if (sortBy === 'velocity') {
     filtered = [...filtered].sort((a, b) => b.dailyViews - a.dailyViews);
   }
+
+  const agencyNetworks: AgencyNetwork[] = useMemo(() => detectAgencyNetworks(leads), [leads]);
+  const agencyEmailsSet = useMemo(
+    () => new Set(agencyNetworks.map((n) => n.agencyEmail)),
+    [agencyNetworks]
+  );
+  const untappedTopLeads = useMemo(
+    () =>
+      [...filtered]
+        .filter((l) => !l.hasAdsOrMonetization)
+        .sort((a, b) => b.dailyViews - a.dailyViews)
+        .slice(0, 6),
+    [filtered]
+  );
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -135,6 +169,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   };
 
   const selectedLeads = leads.filter((l) => selectedIds.has(l.id));
+  const selectedMissingEmailCount = selectedLeads.filter((l) => !l.email).length;
 
   const totalDaily = filtered.reduce((s, l) => s + (l.dailyViews || 0), 0);
   const withEmailCount = filtered.filter((l) => l.email).length;
@@ -147,8 +182,148 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
     setEnrichingId(null);
   };
 
+  const handleBulkEnrichClick = async () => {
+    setBulkEnriching(true);
+    try {
+      await onBulkEnrich(selectedLeads);
+    } finally {
+      setBulkEnriching(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
+      {/* Agency / Shared-Email Network Opportunities */}
+      {agencyNetworks.length > 0 && (
+        <div className="bg-gradient-to-r from-indigo-950/60 via-slate-900/80 to-slate-900/80 backdrop-blur-md rounded-2xl border border-indigo-500/30 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-indigo-400" /> Agency &amp; Network Bundled Opportunities ({agencyNetworks.length})
+              </h3>
+              <p className="text-xs text-slate-400">
+                Detected shared agency/management emails across multiple channels — pitch multi-channel bundles with 1 click.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {agencyNetworks.map((net) => (
+              <div
+                key={net.agencyEmail}
+                className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-mono text-xs font-bold text-indigo-300">{net.agencyEmail}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                      {net.channels.length} channels · {net.combinedDailyViews.toLocaleString()} views/day
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {net.channels.map((ch) => (
+                      <span key={ch.id} className="px-2 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-800 text-[11px]">
+                        {ch.channelName} ({ch.subscribers > 0 ? `${(ch.subscribers / 1000).toFixed(1)}K` : 'Creator'})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onBulkQueueOutreach(net.channels, `Agency Bundle (${net.agencyEmail})`)}
+                  className="w-full sm:w-auto self-start flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Bundle Pitch All {net.channels.length} to Outreach</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Actionable Untapped Channels Spotlight */}
+      {untappedTopLeads.length > 0 && (
+        <div className="bg-gradient-to-r from-emerald-950/50 via-slate-900/70 to-slate-900/70 backdrop-blur-md rounded-2xl border border-emerald-500/30 p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                <Gem className="w-4 h-4 text-emerald-400" /> Actionable Untapped Opportunities (No Ads · Sponsor Eligible)
+              </h3>
+              <p className="text-xs text-slate-400">
+                High-traffic creators currently running zero sponsor links — invite to your vetted roster or enrich missing emails.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onBulkQueueOutreach(untappedTopLeads, 'Untapped Evergreen Roster')}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Queue Top {untappedTopLeads.length} Untapped</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {untappedTopLeads.map((u) => (
+              <div key={u.id} className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-white text-xs sm:text-sm truncate">{u.channelName}</div>
+                    <div className="text-[11px] text-emerald-400 font-semibold">
+                      {u.dailyViews.toLocaleString()} views/day · {u.subscribers > 0 ? `${u.subscribers.toLocaleString()} subs` : 'No Ads'}
+                    </div>
+                  </div>
+                  {u.email ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                      Email Ready
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                      Needs OSINT
+                    </span>
+                  )}
+                </div>
+
+                {u.topVideoUrl && (
+                  <a
+                    href={u.topVideoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 truncate"
+                  >
+                    <Play className="w-3 h-3 fill-current shrink-0" />
+                    <span className="truncate">{u.topVideoTitle || 'Clean Video'}</span>
+                  </a>
+                )}
+
+                <div className="flex items-center gap-2 pt-1">
+                  {!u.email && (
+                    <button
+                      type="button"
+                      onClick={() => handleEnrichClick(u)}
+                      disabled={enrichingId === u.id}
+                      className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-[11px] font-semibold"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>{enrichingId === u.id ? '...' : 'Find Email'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onQueueOutreach(u)}
+                    className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add to Queue</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Controls & Search Bar */}
       <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-4 sm:p-6 space-y-4">
         <div className="flex flex-col lg:flex-row gap-4 items-stretch lg:items-center justify-between">
@@ -158,7 +333,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Filter discovered channels, videos, sponsors..."
+              placeholder="Filter discovered channels, emails, sponsors..."
               className="w-full bg-slate-950/80 border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-all"
             />
           </div>
@@ -186,6 +361,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
               className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
             >
               <option value="score">Sort: Fit Score</option>
+              <option value="velocityRatio">Sort: Velocity Ratio (Rising)</option>
               <option value="evergreen">Sort: Evergreen Score</option>
               <option value="velocity">Sort: Daily Velocity</option>
               <option value="subscribers">Sort: Subscribers</option>
@@ -273,15 +449,18 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
           </div>
 
           <div>
-            <label className="text-[10px] text-slate-400 uppercase font-semibold mb-1 block">Fit Score</label>
+            <label className="text-[10px] text-slate-400 uppercase font-semibold mb-1 block">Velocity Health</label>
             <select
-              value={minScoreFilter}
-              onChange={(e) => setMinScoreFilter(Number(e.target.value))}
+              value={velocityFilter}
+              onChange={(e) => setVelocityFilter(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-white"
             >
-              <option value={0}>Any Score</option>
-              <option value={80}>80+ Match</option>
-              <option value={90}>90+ Elite</option>
+              <option value="">All Ratios</option>
+              <option value="Viral / Rising">Viral / Rising</option>
+              <option value="Healthy">Healthy</option>
+              <option value="Declining">Declining</option>
+              <option value="Dead / Low Reach">Dead / Low Reach</option>
+              <option value="Viral / Hidden Subs">Viral (Hidden Subs)</option>
             </select>
           </div>
 
@@ -294,6 +473,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
             >
               <option value="">Any Status</option>
               <option value="verified">Verified Email</option>
+              <option value="missing">Missing Email (Needs OSINT)</option>
             </select>
           </div>
 
@@ -346,6 +526,17 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {selectedMissingEmailCount > 0 && (
+              <button
+                onClick={handleBulkEnrichClick}
+                disabled={bulkEnriching}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+              >
+                {bulkEnriching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span>{bulkEnriching ? 'Enriching...' : `OSINT Enrich (${selectedMissingEmailCount})`}</span>
+              </button>
+            )}
+
             <button
               onClick={() => onBulkQueueOutreach(selectedLeads)}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all"
@@ -396,7 +587,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                     </button>
                   </th>
                   <th className="py-3.5 px-4">Channel &amp; Linked Video</th>
-                  <th className="py-3.5 px-4">Velocity / Subs</th>
+                  <th className="py-3.5 px-4">Velocity / Health Ratio</th>
                   <th className="py-3.5 px-4">Monetization</th>
                   <th className="py-3.5 px-4">Contact Access</th>
                   <th className="py-3.5 px-4">Region</th>
@@ -409,6 +600,8 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                 {filtered.map((lead) => {
                   const isSelected = selectedIds.has(lead.id);
                   const rateEst = calculateCreatorRate(lead.dailyViews, lead.regionTier);
+                  const velInfo = calculateVelocityRatio(lead);
+                  const isAgency = Boolean(lead.email && agencyEmailsSet.has(lead.email.trim().toLowerCase()));
                   return (
                     <tr key={lead.id} className={`transition-all ${isSelected ? 'bg-blue-950/30' : 'hover:bg-slate-800/30'}`}>
                       <td className="py-4 px-3">
@@ -417,11 +610,16 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                         </button>
                       </td>
                       <td className="py-4 px-4 max-w-xs">
-                        <div className="font-bold text-white flex items-center gap-1.5">
+                        <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
                           <span>{lead.channelName}</span>
                           {lead.isUntappedEvergreen && (
                             <span title="Untapped Evergreen (No Ads)">
                               <Gem className="w-3.5 h-3.5 text-emerald-400" />
+                            </span>
+                          )}
+                          {isAgency && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-bold">
+                              Agency Network
                             </span>
                           )}
                         </div>
@@ -444,8 +642,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                           {lead.dailyViews > 0 ? `${lead.dailyViews.toLocaleString()}/day` : '—'}
                         </div>
                         <div className="text-xs text-slate-400">
-                          {lead.subscribers > 0 ? `${lead.subscribers.toLocaleString()} subs` : 'Verified Creator'}
+                          {lead.subscribers > 0 ? `${lead.subscribers.toLocaleString()} subs` : 'Unknown Subs'}
                         </div>
+                        <span className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${velInfo.badgeClass}`}>
+                          <Flame className="w-2.5 h-2.5" /> {velInfo.label} ({velInfo.ratioDisplay})
+                        </span>
                       </td>
                       <td className="py-4 px-4">
                         <div className={`font-medium text-xs ${lead.hasAdsOrMonetization ? 'text-slate-200' : 'text-emerald-300'}`}>
@@ -531,6 +732,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
           {filtered.map((lead) => {
             const isSelected = selectedIds.has(lead.id);
             const rateEst = calculateCreatorRate(lead.dailyViews, lead.regionTier);
+            const velInfo = calculateVelocityRatio(lead);
             return (
               <div
                 key={lead.id}
@@ -581,6 +783,9 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap gap-2 mb-4">
+                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${velInfo.badgeClass}`}>
+                      {velInfo.label} ({velInfo.ratioDisplay})
+                    </span>
                     <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
                       Tier {lead.regionTier} ({lead.country})
                     </span>

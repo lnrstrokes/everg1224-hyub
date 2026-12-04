@@ -1,5 +1,11 @@
-import React, { useState } from 'react';
-import { Lead, Mention, Quotas, DateWindow } from '../types';
+import React, { useState, useMemo } from 'react';
+import { Lead, Mention, Quotas, DateWindow, CpmSettings } from '../types';
+import {
+  clusterMentionsByBrand,
+  computeAdFormatBreakdown,
+  analyzePromoCodes,
+  computeGeographicArbitrage,
+} from '../utils/intelligence';
 import {
   TrendingUp,
   BarChart3,
@@ -11,25 +17,20 @@ import {
   ExternalLink,
   Calendar,
   Send,
+  Globe,
+  Play,
+  ChevronDown,
+  ChevronUp,
+  DollarSign,
 } from 'lucide-react';
 
 interface MarketViewProps {
   leads: Lead[];
   mentions: Mention[];
   quotas: Quotas;
+  cpmSettings?: CpmSettings;
   onJumpToUntapped: () => void;
-  onJumpToBrandPitch: () => void;
-}
-
-interface BrandStats {
-  brand: string;
-  mentionCount: number;
-  totalViews: number;
-  avgViews: number;
-  adTypes: Record<string, number>;
-  codes: string[];
-  channels: Set<string>;
-  topVideoUrl: string;
+  onJumpToBrandPitch: (brandName?: string) => void;
 }
 
 export function matchesDateWindow(daysSincePublished: number | undefined, dateWindow: DateWindow): boolean {
@@ -42,10 +43,20 @@ export function matchesDateWindow(daysSincePublished: number | undefined, dateWi
   return true;
 }
 
+const DEFAULT_CPMS: CpmSettings = {
+  tier1Min: 15,
+  tier1Max: 18,
+  tier2Min: 3,
+  tier2Max: 5,
+  tier3Min: 0.5,
+  tier3Max: 3,
+};
+
 export const MarketView: React.FC<MarketViewProps> = ({
   leads,
   mentions,
   quotas,
+  cpmSettings = DEFAULT_CPMS,
   onJumpToUntapped,
   onJumpToBrandPitch,
 }) => {
@@ -53,95 +64,89 @@ export const MarketView: React.FC<MarketViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [adTypeFilter, setAdTypeFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<'views' | 'mentions' | 'avgViews' | 'name'>('views');
+  const [expandedBrand, setExpandedBrand] = useState<string | null>(null);
 
   const categories = Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[];
 
-  const dateFilteredMentions = mentions.filter((m) => {
-    const matchDate = matchesDateWindow(m.daysSincePublished, dateWindow);
-    const matchCat = categoryFilter ? m.category === categoryFilter : true;
-    return matchDate && matchCat;
-  });
+  const dateFilteredMentions = useMemo(
+    () =>
+      mentions.filter((m) => {
+        const matchDate = matchesDateWindow(m.daysSincePublished, dateWindow);
+        const matchCat = categoryFilter ? m.category === categoryFilter : true;
+        return matchDate && matchCat;
+      }),
+    [mentions, dateWindow, categoryFilter]
+  );
 
   const paidMentions = dateFilteredMentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
   const untappedVideos = dateFilteredMentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
   const untappedViews = untappedVideos.reduce((acc, m) => acc + (m.viewCount || 0), 0);
   const totalSponsoredViews = paidMentions.reduce((acc, m) => acc + (m.viewCount || 0), 0);
 
-  const brandMap = new Map<string, BrandStats>();
-  for (const m of paidMentions) {
-    if (adTypeFilter && m.type !== adTypeFilter) continue;
+  const formatBreakdown = useMemo(() => computeAdFormatBreakdown(dateFilteredMentions), [dateFilteredMentions]);
+  const promoIntelligence = useMemo(() => analyzePromoCodes(dateFilteredMentions), [dateFilteredMentions]);
 
-    const brandName =
-      m.brand && !m.brand.includes('Needs YOUTUBE_API_KEY') && m.brand !== 'None (No Ads)'
-        ? m.brand
-        : 'Sponsor / Affiliate Link';
-
-    if (!brandMap.has(brandName)) {
-      brandMap.set(brandName, {
-        brand: brandName,
-        mentionCount: 0,
-        totalViews: 0,
-        avgViews: 0,
-        adTypes: {},
-        codes: [],
-        channels: new Set<string>(),
-        topVideoUrl: m.videoUrl,
-      });
+  const brandLeaderboard = useMemo(() => {
+    const filteredForTable = adTypeFilter
+      ? dateFilteredMentions.filter((m) => m.type === adTypeFilter)
+      : dateFilteredMentions;
+    const clusters = clusterMentionsByBrand(filteredForTable);
+    if (sortBy === 'mentions') {
+      return [...clusters].sort((a, b) => b.mentionCount - a.mentionCount || b.totalViews - a.totalViews);
     }
+    if (sortBy === 'avgViews') {
+      return [...clusters].sort((a, b) => b.avgViews - a.avgViews);
+    }
+    if (sortBy === 'name') {
+      return [...clusters].sort((a, b) => a.brand.localeCompare(b.brand));
+    }
+    return clusters;
+  }, [dateFilteredMentions, adTypeFilter, sortBy]);
 
-    const entry = brandMap.get(brandName)!;
-    entry.mentionCount += 1;
-    entry.totalViews += m.viewCount || 0;
-    entry.adTypes[m.type] = (entry.adTypes[m.type] || 0) + 1;
-    if (m.code && !entry.codes.includes(m.code)) entry.codes.push(m.code);
-    entry.channels.add(m.channelName);
-  }
-
-  const brandLeaderboard = Array.from(brandMap.values()).map((b) => ({
-    ...b,
-    avgViews: b.mentionCount > 0 ? Math.round(b.totalViews / b.mentionCount) : 0,
-  }));
-
-  if (sortBy === 'views') {
-    brandLeaderboard.sort((a, b) => b.totalViews - a.totalViews || b.mentionCount - a.mentionCount);
-  } else if (sortBy === 'mentions') {
-    brandLeaderboard.sort((a, b) => b.mentionCount - a.mentionCount || b.totalViews - a.totalViews);
-  } else if (sortBy === 'avgViews') {
-    brandLeaderboard.sort((a, b) => b.avgViews - a.avgViews);
-  } else if (sortBy === 'name') {
-    brandLeaderboard.sort((a, b) => a.brand.localeCompare(b.brand));
-  }
-
+  const unattributedCluster = brandLeaderboard.find((b) => !b.isAttributed);
+  const attributedBrandCount = brandLeaderboard.filter((b) => b.isAttributed).length;
   const maxBrandViews = Math.max(1, ...brandLeaderboard.map((b) => b.totalViews));
 
-  // Country distribution from date-filtered leads
-  const dateFilteredLeads = leads.filter((l) => {
-    const matchDate = matchesDateWindow(l.daysSincePublished, dateWindow);
-    const matchCat = categoryFilter ? l.niche === categoryFilter : true;
-    return matchDate && matchCat;
-  });
+  const dateFilteredLeads = useMemo(
+    () =>
+      leads.filter((l) => {
+        const matchDate = matchesDateWindow(l.daysSincePublished, dateWindow);
+        const matchCat = categoryFilter ? l.niche === categoryFilter : true;
+        return matchDate && matchCat;
+      }),
+    [leads, dateWindow, categoryFilter]
+  );
 
-  const countryCounts = new Map<string, number>();
-  for (const l of dateFilteredLeads) {
-    const c = l.country || 'Unknown';
-    countryCounts.set(c, (countryCounts.get(c) || 0) + 1);
-  }
-  const totalLeads = Math.max(1, dateFilteredLeads.length);
-  const countryList = Array.from(countryCounts.entries())
-    .map(([country, count]) => ({
-      country,
-      count,
-      pct: Math.round((count / totalLeads) * 100),
-    }))
-    .sort((a, b) => b.count - a.count);
+  const arbitrageTiers = useMemo(
+    () => computeGeographicArbitrage(dateFilteredLeads, cpmSettings),
+    [dateFilteredLeads, cpmSettings]
+  );
 
-  const promoCodes = Array.from(new Set(dateFilteredMentions.map((m) => m.code).filter(Boolean))) as string[];
+  const countryList = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const l of dateFilteredLeads) {
+      const c = l.country || 'Unknown';
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    const total = Math.max(1, dateFilteredLeads.length);
+    return Array.from(counts.entries())
+      .map(([country, count]) => ({
+        country,
+        count,
+        pct: Math.round((count / total) * 100),
+      }))
+      .sort((a, b) => b.count - a.count);
+  }, [dateFilteredLeads]);
 
   const formatViews = (v: number) => {
     if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
     if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
     return String(v);
   };
+
+  const tier1AvgCpm = arbitrageTiers[0]?.avgCpm || 16.5;
+  const tier2AvgCpm = arbitrageTiers[1]?.avgCpm || 4;
+  const arbitrageMultiplier = tier2AvgCpm > 0 ? (tier1AvgCpm / tier2AvgCpm).toFixed(1) : '4.0';
 
   return (
     <div className="space-y-6">
@@ -150,10 +155,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
         <div>
           <div className="flex items-center gap-2">
             <TrendingUp className="w-5 h-5 text-cyan-400" />
-            <h2 className="text-lg sm:text-xl font-bold text-white">Competitor Brand Ad Spend &amp; Market Intelligence</h2>
+            <h2 className="text-lg sm:text-xl font-bold text-white">Competitor Ad Spend, Formats &amp; CPM Arbitrage</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Track total views brands spent sponsoring across 30/60/90-day windows and pitch untapped traffic to competing brands.
+            Visualize ad formats by view volume, expand brand placement clusters with timestamps, inspect promo spend tiers, and calculate geo CPM arbitrage.
           </p>
         </div>
 
@@ -196,9 +201,12 @@ export const MarketView: React.FC<MarketViewProps> = ({
       {mentions.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
-            <div className="text-xs text-slate-400 uppercase font-medium">Brands Sponsoring in Window</div>
-            <div className="text-2xl font-black text-white mt-1">{brandLeaderboard.length}</div>
-            <div className="text-xs text-blue-400 mt-1">{paidMentions.length} paid integrations tracked</div>
+            <div className="text-xs text-slate-400 uppercase font-medium">Named Brands Sponsoring</div>
+            <div className="text-2xl font-black text-white mt-1">{attributedBrandCount}</div>
+            <div className="text-xs text-blue-400 mt-1">
+              {paidMentions.length} paid integrations
+              {unattributedCluster ? ` · ${unattributedCluster.mentionCount} unattributed` : ''}
+            </div>
           </div>
 
           <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
@@ -225,7 +233,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     View Videos →
                   </button>
                   <button
-                    onClick={onJumpToBrandPitch}
+                    onClick={() => onJumpToBrandPitch()}
                     className="flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all"
                   >
                     <Send className="w-3 h-3" /> Pitch Brands
@@ -246,15 +254,74 @@ export const MarketView: React.FC<MarketViewProps> = ({
         </div>
       ) : (
         <>
-          {/* Clean Brand Leaderboard Section */}
+          {/* Ad Format Breakdown Chart by View Volume */}
+          {formatBreakdown.length > 0 && (
+            <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <BarChart3 className="w-4 h-4 text-emerald-400" /> Ad Format Distribution by View Volume
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Ranked by total views captured (click any format bar to filter the brand leaderboard below).
+                  </p>
+                </div>
+                {adTypeFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setAdTypeFilter('')}
+                    className="text-xs text-blue-400 hover:text-blue-300 font-semibold"
+                  >
+                    Clear format filter
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                {formatBreakdown.map((item) => {
+                  const isActive = adTypeFilter === item.type;
+                  return (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => setAdTypeFilter(isActive ? '' : item.type)}
+                      className={`w-full text-left p-3 rounded-xl border transition-all space-y-2 ${
+                        isActive
+                          ? 'bg-blue-600/15 border-blue-500/40'
+                          : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-white flex items-center gap-2">
+                          <span>{item.label}</span>
+                          <span className="text-slate-400 font-normal">({item.count} videos)</span>
+                        </span>
+                        <span className="font-bold text-slate-200">
+                          {formatViews(item.totalViews)} views ({item.sharePct}%)
+                        </span>
+                      </div>
+                      <div className="h-2.5 w-full bg-slate-900 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${item.colorClass}`}
+                          style={{ width: `${Math.max(4, item.sharePct)}%` }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Expandable Brand Clustering Leaderboard */}
           <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 overflow-hidden shadow-sm">
             <div className="p-5 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-blue-400" /> Brand Leaderboard (Mentions, Total Views &amp; Ad Types)
+                  <BarChart3 className="w-4 h-4 text-blue-400" /> Brand Leaderboard &amp; Placement Clusters
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Valuable competitive intel showing exact total views each brand bought across ad formats.
+                  Click any brand row to expand its exact sponsored videos with clickable YouTube timestamp links.
                 </p>
               </div>
 
@@ -300,77 +367,138 @@ export const MarketView: React.FC<MarketViewProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      <th className="py-3.5 px-4">Brand / Sponsor</th>
+                      <th className="py-3.5 px-4">Brand / Cluster</th>
                       <th className="py-3.5 px-4">Mentions</th>
                       <th className="py-3.5 px-4">Total Sponsored Views</th>
-                      <th className="py-3.5 px-4">Avg Views / Mention</th>
-                      <th className="py-3.5 px-4">Ad Types Used</th>
-                      <th className="py-3.5 px-4">Promo Codes</th>
-                      <th className="py-3.5 px-4">Sample</th>
+                      <th className="py-3.5 px-4">Avg Views</th>
+                      <th className="py-3.5 px-4">Ad Types</th>
+                      <th className="py-3.5 px-4">Codes</th>
+                      <th className="py-3.5 px-4">Placements</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 text-sm">
                     {brandLeaderboard.map((b) => {
                       const barPct = Math.max(6, Math.round((b.totalViews / maxBrandViews) * 100));
+                      const isExpanded = expandedBrand === b.brand;
                       return (
-                        <tr key={b.brand} className="hover:bg-slate-800/30 transition-all">
-                          <td className="py-4 px-4">
-                            <div className="font-bold text-white">{b.brand}</div>
-                            <div className="text-xs text-slate-400">
-                              {b.channels.size} creator{b.channels.size > 1 ? 's' : ''}
-                            </div>
-                          </td>
-                          <td className="py-4 px-4">
-                            <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-300 border border-blue-500/20 font-bold text-xs whitespace-nowrap">
-                              {b.mentionCount} mention{b.mentionCount > 1 ? 's' : ''}
-                            </span>
-                          </td>
-                          <td className="py-4 px-4 min-w-[170px]">
-                            <div className="font-bold text-white">{formatViews(b.totalViews)} views</div>
-                            <div className="h-1.5 w-full bg-slate-800 rounded-full mt-1.5 overflow-hidden">
-                              <div className="h-full bg-blue-500 rounded-full" style={{ width: `${barPct}%` }} />
-                            </div>
-                          </td>
-                          <td className="py-4 px-4 font-semibold text-slate-200 whitespace-nowrap">
-                            {formatViews(b.avgViews)}
-                          </td>
-                          <td className="py-4 px-4">
-                            <div className="flex flex-wrap gap-1.5">
-                              {Object.entries(b.adTypes).map(([typeKey, cnt]) => (
-                                <span
-                                  key={typeKey}
-                                  className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 capitalize whitespace-nowrap"
-                                >
-                                  {typeKey.replace('_', ' ')} ({cnt})
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="py-4 px-4">
-                            {b.codes.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {b.codes.map((c) => (
-                                  <span key={c} className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[11px] text-cyan-300">
-                                    {c}
+                        <React.Fragment key={b.brand}>
+                          <tr
+                            onClick={() => setExpandedBrand(isExpanded ? null : b.brand)}
+                            className="hover:bg-slate-800/30 transition-all cursor-pointer"
+                          >
+                            <td className="py-4 px-4">
+                              <div className={`font-bold ${b.isAttributed ? 'text-white' : 'text-amber-300'}`}>
+                                {b.brand}
+                              </div>
+                              <div className="text-xs text-slate-400">
+                                {b.channels.length} creator{b.channels.length > 1 ? 's' : ''}
+                              </div>
+                            </td>
+                            <td className="py-4 px-4">
+                              <span className="px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-300 border border-blue-500/20 font-bold text-xs whitespace-nowrap">
+                                {b.mentionCount} placement{b.mentionCount > 1 ? 's' : ''}
+                              </span>
+                            </td>
+                            <td className="py-4 px-4 min-w-[160px]">
+                              <div className="font-bold text-white">{formatViews(b.totalViews)} views</div>
+                              <div className="h-1.5 w-full bg-slate-800 rounded-full mt-1.5 overflow-hidden">
+                                <div className="h-full bg-blue-500 rounded-full" style={{ width: `${barPct}%` }} />
+                              </div>
+                            </td>
+                            <td className="py-4 px-4 font-semibold text-slate-200 whitespace-nowrap">
+                              {formatViews(b.avgViews)}
+                            </td>
+                            <td className="py-4 px-4">
+                              <div className="flex flex-wrap gap-1.5">
+                                {Object.entries(b.adTypes).map(([typeKey, cnt]) => (
+                                  <span
+                                    key={typeKey}
+                                    className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 capitalize whitespace-nowrap"
+                                  >
+                                    {typeKey.replace('_', ' ')} ({cnt})
                                   </span>
                                 ))}
                               </div>
-                            ) : (
-                              <span className="text-xs text-slate-500">—</span>
-                            )}
-                          </td>
-                          <td className="py-4 px-4">
-                            <a
-                              href={b.topVideoUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400 hover:text-blue-300"
-                            >
-                              <span>Watch</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          </td>
-                        </tr>
+                            </td>
+                            <td className="py-4 px-4">
+                              {b.codes.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {b.codes.map((c) => (
+                                    <span
+                                      key={c}
+                                      className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[11px] text-cyan-300"
+                                    >
+                                      {c}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-500">—</span>
+                              )}
+                            </td>
+                            <td className="py-4 px-4">
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-blue-400">
+                                {isExpanded ? (
+                                  <>
+                                    <span>Hide</span>
+                                    <ChevronUp className="w-3.5 h-3.5" />
+                                  </>
+                                ) : (
+                                  <>
+                                    <span>Inspect ({b.placements.length})</span>
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  </>
+                                )}
+                              </span>
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-slate-950/70">
+                              <td colSpan={7} className="p-4">
+                                <div className="space-y-2">
+                                  <div className="text-[11px] font-bold uppercase text-indigo-300 tracking-wider">
+                                    All Verified Placements for {b.brand}
+                                  </div>
+                                  {b.placements.map((p) => {
+                                    const tsUrl =
+                                      p.hasExplicitTimestamp && p.timestampSeconds > 0
+                                        ? `https://www.youtube.com/watch?v=${p.videoId}&t=${p.timestampSeconds}s`
+                                        : p.videoUrl;
+                                    return (
+                                      <div
+                                        key={p.id}
+                                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs"
+                                      >
+                                        <div className="min-w-0">
+                                          <span className="font-bold text-white">{p.channelName}</span> ·{' '}
+                                          <span className="text-slate-300">{p.videoTitle}</span>{' '}
+                                          <span className="text-slate-400">
+                                            ({(p.viewCount || 0).toLocaleString()} views · {p.type.replace('_', ' ')})
+                                          </span>
+                                        </div>
+                                        <a
+                                          href={tsUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-red-300 hover:text-red-200 font-bold shrink-0"
+                                        >
+                                          <Play className="w-3 h-3 fill-current" />
+                                          <span>
+                                            {p.hasExplicitTimestamp && p.timestampSeconds > 0
+                                              ? `Watch at ${p.timestampFormatted}`
+                                              : 'Watch Video'}
+                                          </span>
+                                          <ExternalLink className="w-3 h-3" />
+                                        </a>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
@@ -379,49 +507,120 @@ export const MarketView: React.FC<MarketViewProps> = ({
             )}
           </div>
 
-          {/* Geographic Breakdown & Promo Codes */}
+          {/* Promo Code Spend Intelligence + Geographic Arbitrage Calculator */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 space-y-4">
+            {/* Promo Code Spend Intelligence */}
+            <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" /> Channel Country Breakdown
+                <Tag className="w-4 h-4 text-blue-400" /> Promo Code Spend Intelligence ({promoIntelligence.length})
               </h3>
-              <div className="space-y-3.5 pt-1">
-                {countryList.map((d) => (
-                  <div key={d.country} className="space-y-1.5">
-                    <div className="flex justify-between text-xs font-semibold">
-                      <span className="text-white">{d.country}</span>
-                      <span className="text-emerald-400">
-                        {d.count} channel{d.count > 1 ? 's' : ''} ({d.pct}%)
-                      </span>
-                    </div>
-                    <div className="h-2 w-full bg-slate-950 rounded-full overflow-hidden">
-                      <div style={{ width: `${d.pct}%` }} className="bg-emerald-500 h-full rounded-full" />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 space-y-4">
-              <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Tag className="w-4 h-4 text-blue-400" /> Extracted Promotional Codes ({promoCodes.length})
-              </h3>
-              {promoCodes.length === 0 ? (
+              {promoIntelligence.length === 0 ? (
                 <div className="text-xs text-slate-400">
-                  No explicit promo codes found in this timeframe/category.
+                  No explicit promo codes extracted in this timeframe/category yet.
                 </div>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {promoCodes.map((code) => (
+                <div className="space-y-3 max-h-[360px] overflow-y-auto pr-1">
+                  {promoIntelligence.map((intel) => (
                     <div
-                      key={code}
-                      className="px-3 py-1.5 rounded-xl bg-slate-950/80 border border-slate-800 font-mono text-xs font-bold text-slate-200 flex items-center gap-1.5"
+                      key={intel.brand}
+                      className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2"
                     >
-                      <Tag className="w-3 h-3 text-blue-400" /> {code}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold text-white text-sm">{intel.brand}</div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            intel.spendTier === 'Aggressive Spend'
+                              ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                              : intel.spendTier === 'Multi-Creator'
+                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                          }`}
+                        >
+                          {intel.spendTier}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {intel.codes.map((c) => (
+                          <span
+                            key={c}
+                            className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[11px] text-cyan-300"
+                          >
+                            {c}
+                          </span>
+                        ))}
+                        <span className="text-xs text-slate-400 ml-auto">
+                          {formatViews(intel.totalViews)} views
+                        </span>
+                      </div>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
+                        <span className="text-[11px] text-slate-300">{intel.counterStrategy}</span>
+                        <button
+                          type="button"
+                          onClick={() => onJumpToBrandPitch(intel.brand)}
+                          className="text-[11px] font-bold text-emerald-400 hover:text-emerald-300 shrink-0 text-left"
+                        >
+                          Pitch Counter-Offer →
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* Geographic CPM Arbitrage Calculator */}
+            <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-400" /> Geographic CPM Arbitrage Calculator
+                </h3>
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  {arbitrageMultiplier}x Cost Arbitrage
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                {arbitrageTiers.map((tier) => (
+                  <div
+                    key={tier.tier}
+                    className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-white text-xs sm:text-sm">{tier.name}</div>
+                      <div className="text-[11px] text-slate-400">
+                        {tier.channels} channels · {tier.dailyViews.toLocaleString()} daily views
+                      </div>
+                    </div>
+                    <div className="text-left sm:text-right">
+                      <div className="text-xs font-bold text-cyan-300">
+                        ${tier.minCpm}–${tier.maxCpm} CPM
+                      </div>
+                      <div className="text-xs text-emerald-400 font-semibold flex items-center sm:justify-end gap-1">
+                        <DollarSign className="w-3 h-3" />
+                        {tier.dailyMinSpend.toLocaleString()}–${tier.dailyMaxSpend.toLocaleString()}/day value
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Channel Country Concentration Bars */}
+              <div className="pt-3 border-t border-slate-800/80 space-y-2.5">
+                <div className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Top Channel Countries
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {countryList.slice(0, 6).map((d) => (
+                    <div key={d.country} className="p-2.5 rounded-lg bg-slate-950/50 border border-slate-800 text-xs">
+                      <div className="flex justify-between font-bold text-white">
+                        <span>{d.country}</span>
+                        <span className="text-emerald-400">{d.pct}%</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400">{d.count} ch</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </>

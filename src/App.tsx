@@ -75,6 +75,7 @@ export default function App() {
   const [strategies, setStrategies] = useState<StrategyPack[]>(defaultStrategyPacks);
   const [outreachQueue, setOutreachQueue] = useState<OutreachItem[]>([]);
   const [outreachInitialMode, setOutreachInitialMode] = useState<'creators' | 'brands'>('creators');
+  const [outreachTargetBrand, setOutreachTargetBrand] = useState<string>('');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
 
   const [isSearching, setIsSearching] = useState(false);
@@ -350,8 +351,13 @@ export default function App() {
     showToast('Reset accumulated video & channel pool.', 'info');
   };
 
-  // Enrich lead via Tavily / Grounded Search
-  const handleEnrichLead = async (leadId: string, channelName: string, handle: string) => {
+  // Enrich single lead via Tavily / Grounded Search
+  const enrichSingleLeadInternal = async (
+    leadId: string,
+    channelName: string,
+    handle: string,
+    silent = false
+  ): Promise<boolean> => {
     try {
       const { data } = await apiFetchJson('/api/enrich', {
         method: 'POST',
@@ -373,16 +379,59 @@ export default function App() {
               : l
           )
         );
-        showToast(`Verified email found for ${channelName}: ${data.email}`, 'good');
+        if (!silent) {
+          showToast(`Verified email found for ${channelName}: ${data.email}`, 'good');
+        }
+        return true;
       } else {
-        showToast(data.confidence || `No public email published for ${channelName} — use the Video Comment Draft.`, 'info');
+        if (!silent) {
+          showToast(
+            data.confidence || `No public email published for ${channelName} — use the Video Comment Draft.`,
+            'info'
+          );
+        }
+        return false;
       }
     } catch (err: any) {
-      showToast(err.message || 'Contact enrichment request failed', 'bad');
+      if (!silent) {
+        showToast(err.message || 'Contact enrichment request failed', 'bad');
+      }
+      return false;
     }
   };
 
-  const handleQueueOutreach = (lead: Lead) => {
+  const handleEnrichLead = async (leadId: string, channelName: string, handle: string): Promise<void> => {
+    await enrichSingleLeadInternal(leadId, channelName, handle, false);
+  };
+
+  const handleBulkEnrich = async (selectedLeads: Lead[]): Promise<void> => {
+    const targets = selectedLeads.filter((l) => !l.email);
+    if (targets.length === 0) {
+      showToast('All selected channels already have a verified email.', 'info');
+      return;
+    }
+
+    let foundCount = 0;
+    const batchSize = 2;
+    for (let i = 0; i < targets.length; i += batchSize) {
+      const batch = targets.slice(i, i + batchSize);
+      const results = await Promise.all(
+        batch.map((t) => enrichSingleLeadInternal(t.id, t.channelName, t.handle, true))
+      );
+      foundCount += results.filter(Boolean).length;
+    }
+
+    if (foundCount > 0) {
+      showToast(`Verified ${foundCount} email(s) across ${targets.length} channels!`, 'good');
+    } else {
+      showToast(
+        `Scanned ${targets.length} channel(s) — no new public emails published; use Video Comment Drafts.`,
+        'info'
+      );
+    }
+  };
+
+  const handleQueueOutreach = (lead: Lead, customNote?: string) => {
     if (outreachQueue.some((item) => item.id === lead.id)) {
       showToast(`${lead.channelName} is already in the outreach queue.`, 'info');
       return;
@@ -393,14 +442,14 @@ export default function App() {
       {
         ...lead,
         suggestedRate: computeSuggestedRate(lead),
-        confidence: lead.emailConfidence || 'Comment Outreach Ready',
+        confidence: customNote || lead.emailConfidence || 'Comment Outreach Ready',
       },
     ]);
     setFunnelStage(3);
     showToast(`Added ${lead.channelName} to outreach queue!`, 'good');
   };
 
-  const handleBulkQueueOutreach = (selectedLeads: Lead[]) => {
+  const handleBulkQueueOutreach = (selectedLeads: Lead[], bundleLabel?: string) => {
     const existingIds = new Set(outreachQueue.map((item) => item.id));
     const toAdd: OutreachItem[] = [];
     for (const l of selectedLeads) {
@@ -409,7 +458,7 @@ export default function App() {
         toAdd.push({
           ...l,
           suggestedRate: computeSuggestedRate(l),
-          confidence: l.emailConfidence || 'Comment Outreach Ready',
+          confidence: bundleLabel ? `${bundleLabel}` : l.emailConfidence || 'Comment Outreach Ready',
         });
       }
     }
@@ -421,7 +470,12 @@ export default function App() {
     setFunnelStage(3);
     setOutreachInitialMode('creators');
     setCurrentTab('outreach');
-    showToast(`Moved ${toAdd.length} creator${toAdd.length > 1 ? 's' : ''} to Outreach Queue!`, 'good');
+    showToast(
+      bundleLabel
+        ? `Bundled ${toAdd.length} agency-linked creator${toAdd.length > 1 ? 's' : ''} (${bundleLabel}) to Outreach!`
+        : `Moved ${toAdd.length} creator${toAdd.length > 1 ? 's' : ''} to Outreach Queue!`,
+      'good'
+    );
   };
 
   const handleBulkMoveMentionsToOutreach = (selectedMentions: Mention[]) => {
@@ -766,6 +820,7 @@ export default function App() {
             leads={leads}
             cpmSettings={cpmSettings}
             onEnrich={handleEnrichLead}
+            onBulkEnrich={handleBulkEnrich}
             onQueueOutreach={handleQueueOutreach}
             onBulkQueueOutreach={handleBulkQueueOutreach}
             onBulkExportLeadsCsv={handleExportLeadsCsv}
@@ -798,11 +853,13 @@ export default function App() {
             leads={leads}
             mentions={mentions}
             quotas={quotas}
+            cpmSettings={cpmSettings}
             onJumpToUntapped={() => {
               setMentionsInitialMode('untapped');
               setCurrentTab('mentions');
             }}
-            onJumpToBrandPitch={() => {
+            onJumpToBrandPitch={(brandName) => {
+              setOutreachTargetBrand(brandName || '');
               setOutreachInitialMode('brands');
               setCurrentTab('outreach');
             }}
@@ -862,6 +919,7 @@ export default function App() {
             leads={leads}
             mentions={mentions}
             initialMode={outreachInitialMode}
+            initialTargetBrand={outreachTargetBrand}
             onRemove={(idx) => {
               setOutreachQueue((prev) => prev.filter((_, i) => i !== idx));
               showToast('Removed channel from outreach queue', 'info');

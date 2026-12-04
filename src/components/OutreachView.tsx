@@ -30,6 +30,7 @@ interface OutreachViewProps {
   leads: Lead[];
   mentions: Mention[];
   initialMode?: 'creators' | 'brands';
+  initialTargetBrand?: string;
   onRemove: (index: number) => void;
   onCopyPitch: (item: OutreachItem) => void;
   onCopyCommentDraft: (draft: string, channelName: string) => void;
@@ -42,6 +43,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
   queue,
   mentions,
   initialMode = 'creators',
+  initialTargetBrand = '',
   onRemove,
   onCopyPitch,
   onCopyCommentDraft,
@@ -55,7 +57,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
   const [copiedAllComments, setCopiedAllComments] = useState(false);
 
   // Brand Pitch Builder state
-  const [targetBrand, setTargetBrand] = useState('');
+  const [targetBrand, setTargetBrand] = useState(initialTargetBrand);
   const [categoryFilter, setCategoryFilter] = useState('');
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [inventoryScope, setInventoryScope] = useState<'untapped' | 'all'>('untapped');
@@ -66,6 +68,10 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    if (initialTargetBrand) setTargetBrand(initialTargetBrand);
+  }, [initialTargetBrand]);
 
   const categories = useMemo(
     () => Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[],
