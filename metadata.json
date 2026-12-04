@@ -1,0 +1,6 @@
+{
+  "name": "Evergreen Intel Engine",
+  "description": "YouTube Creator Sponsorship Intelligence & Market Analytics Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

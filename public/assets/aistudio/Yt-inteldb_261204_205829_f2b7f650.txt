@@ -1,0 +1,1062 @@
+/**
+ * Evergreen Intel Engine — Client PWA Core Application
+ */
+
+(function () {
+  'use strict';
+
+  // --- State ---
+  const state = {
+    currentTab: 'dashboard',
+    viewMode: 'table', // 'table' | 'cards'
+    leads: [],
+    mentions: [],
+    marketData: null,
+    outreachQueue: [],
+    keys: {
+      gemini: false,
+      groq: false,
+      youtube: false,
+      search: false,
+      outreach: false,
+      tavily: false
+    },
+    cpmSettings: {
+      tier1Min: 15.0,
+      tier1Max: 18.0,
+      tier2Min: 3.0,
+      tier2Max: 5.0,
+      tier3Min: 0.5,
+      tier3Max: 3.0
+    },
+    quotas: {
+      mentions_tracked: 184,
+      market_snaps: 42,
+      discovery_runs: 19
+    },
+    auth: {
+      authenticated: false,
+      user: null
+    },
+    deferredPrompt: null
+  };
+
+  // --- DOM Elements ---
+  const el = {
+    topNavButtons: document.querySelectorAll('.topnav__item'),
+    bottomNavButtons: document.querySelectorAll('.bottomnav__item'),
+    views: document.querySelectorAll('.view'),
+    connDot: document.getElementById('connDot'),
+    installBtn: document.getElementById('installBtn'),
+    authBtn: document.getElementById('authBtn'),
+    modal: document.getElementById('modal'),
+    modalTitle: document.getElementById('modalTitle'),
+    modalBody: document.getElementById('modalBody'),
+    modalFoot: document.getElementById('modalFoot'),
+    toastWrap: document.getElementById('toastWrap'),
+    
+    // Dashboard
+    dashStats: document.getElementById('dashStats'),
+    dashSummary: document.getElementById('dashSummary'),
+    dashSignals: document.getElementById('dashSignals'),
+    strategyGrid: document.getElementById('strategyGrid'),
+
+    // Leads
+    leadSearch: document.getElementById('leadSearch'),
+    leadSearchBtn: document.getElementById('leadSearchBtn'),
+    leadSort: document.getElementById('leadSort'),
+    leadMetrics: document.getElementById('leadMetrics'),
+    leadPager: document.getElementById('leadPager'),
+    leadsContainer: document.getElementById('leadsContainer'),
+    viewModeBtns: document.querySelectorAll('[data-viewmode]'),
+
+    // Mentions
+    mentionsQuota: document.getElementById('mentionsQuota'),
+    mentionSearch: document.getElementById('mentionSearch'),
+    mentionSearchBtn: document.getElementById('mentionSearchBtn'),
+    mentionType: document.getElementById('mentionType'),
+    mentionsContainer: document.getElementById('mentionsContainer'),
+
+    // Market
+    marketQuota: document.getElementById('marketQuota'),
+    sovChart: document.getElementById('sovChart'),
+    sponsorDensity: document.getElementById('sponsorDensity'),
+    promoCodes: document.getElementById('promoCodes'),
+    marketSignals: document.getElementById('marketSignals'),
+
+    // AI
+    aiQuery: document.getElementById('aiQuery'),
+    aiRunBtn: document.getElementById('aiRunBtn'),
+    aiModel: document.getElementById('aiModel'),
+    aiResult: document.getElementById('aiResult'),
+    aiKeyGrid: document.getElementById('aiKeyGrid'),
+
+    // Reports
+    reportStats: document.getElementById('reportStats'),
+    reportsContainer: document.getElementById('reportsContainer'),
+
+    // Settings
+    settingsKeyGrid: document.getElementById('settingsKeyGrid'),
+    freebuffSignin: document.getElementById('freebuffSignin'),
+    usePasswordBtn: document.getElementById('usePasswordBtn'),
+    passwordForm: document.getElementById('passwordForm'),
+    adminPassword: document.getElementById('adminPassword'),
+    setPasswordBtn: document.getElementById('setPasswordBtn'),
+    cpmGrid: document.getElementById('cpmGrid'),
+
+    // Outreach
+    outreachContainer: document.getElementById('outreachContainer')
+  };
+
+  // --- Initial Data Defaults (Loaded when offline / fallback) ---
+  const defaultLeads = [
+    {
+      id: 'lead_1',
+      channelName: 'The AI Advantage',
+      handle: '@aiadvantage',
+      subscribers: 420000,
+      dailyViews: 85000,
+      monthlyViews: 2550000,
+      engagementRate: 5.8,
+      regionTier: 1,
+      country: 'US',
+      commercialIntent: 'High (3.4 links/vid)',
+      accessibility: 'Email Found',
+      email: 'partnerships@aiadvantage.io',
+      emailConfidence: 'High Confidence (YouTube About)',
+      score: 94,
+      niche: 'AI tools',
+      verifiedMentions: 14,
+      activeSponsors: ['Notion', 'Taskade', 'Make.com'],
+      primaryType: 'sponsored_video'
+    },
+    {
+      id: 'lead_2',
+      channelName: 'DevQuickTips',
+      handle: '@devquicktips',
+      subscribers: 185000,
+      dailyViews: 42000,
+      monthlyViews: 1260000,
+      engagementRate: 6.2,
+      regionTier: 1,
+      country: 'UK',
+      commercialIntent: 'Medium (1.8 links/vid)',
+      accessibility: 'Email Found',
+      email: 'sponsor@devquicktips.com',
+      emailConfidence: 'Via Tavily',
+      score: 88,
+      niche: 'Developer tooling',
+      verifiedMentions: 9,
+      activeSponsors: ['NordVPN', 'GitKraken'],
+      primaryType: 'ad_read'
+    },
+    {
+      id: 'lead_3',
+      channelName: 'Global Scholar Hub',
+      handle: '@globalscholarhub',
+      subscribers: 310000,
+      dailyViews: 65000,
+      monthlyViews: 1950000,
+      engagementRate: 7.1,
+      regionTier: 2,
+      country: 'DE',
+      commercialIntent: 'High (2.9 links/vid)',
+      accessibility: 'Email Found',
+      email: 'inquiries@globalscholar.org',
+      emailConfidence: 'High Confidence (YouTube About)',
+      score: 91,
+      niche: 'Scholarship & study abroad',
+      verifiedMentions: 11,
+      activeSponsors: ['Preply', 'Prodigy Finance'],
+      primaryType: 'affiliate'
+    },
+    {
+      id: 'lead_4',
+      channelName: 'FinTech Pulse Daily',
+      handle: '@fintechpulse',
+      subscribers: 95000,
+      dailyViews: 28000,
+      monthlyViews: 840000,
+      engagementRate: 4.4,
+      regionTier: 1,
+      country: 'US',
+      commercialIntent: 'Very High (4.1 links/vid)',
+      accessibility: 'No Email',
+      email: null,
+      emailConfidence: null,
+      score: 82,
+      niche: 'Finance',
+      verifiedMentions: 16,
+      activeSponsors: ['Robinhood', 'TradingView', 'Ledger'],
+      primaryType: 'co_branding'
+    },
+    {
+      id: 'lead_5',
+      channelName: 'Creative Flow Lab',
+      handle: '@creativeflow',
+      subscribers: 540000,
+      dailyViews: 110000,
+      monthlyViews: 3300000,
+      engagementRate: 4.9,
+      regionTier: 1,
+      country: 'CA',
+      commercialIntent: 'Medium (2.0 links/vid)',
+      accessibility: 'Email Found',
+      email: 'collabs@creativeflowlab.tv',
+      emailConfidence: 'High Confidence (YouTube About)',
+      score: 93,
+      niche: 'Productivity',
+      verifiedMentions: 18,
+      activeSponsors: ['Skillshare', 'Epidemic Sound', 'Notion'],
+      primaryType: 'sponsored_video'
+    }
+  ];
+
+  const defaultMentions = [
+    {
+      id: 'men_1',
+      brand: 'Notion',
+      channelName: 'The AI Advantage',
+      videoTitle: 'Automate Your Entire Brain with Notion AI 2.0',
+      type: 'sponsored_video',
+      code: 'ADVANTAGE20',
+      snippet: 'This video is proudly sponsored by Notion. Use code ADVANTAGE20 or click notion.so/aiadvantage to try Notion AI workspace free.',
+      location: 'Description & Pinned Comment',
+      verifiedAt: '2026-11-28'
+    },
+    {
+      id: 'men_2',
+      brand: 'NordVPN',
+      channelName: 'DevQuickTips',
+      videoTitle: 'Secure Remote Development on Cloud Instances',
+      type: 'ad_read',
+      code: 'DEVQUICK',
+      snippet: 'Special thanks to NordVPN for partnering with us. Go to nordvpn.com/devquick for 70% off + 4 extra months.',
+      location: 'Pinned Comment',
+      verifiedAt: '2026-11-30'
+    },
+    {
+      id: 'men_3',
+      brand: 'Preply',
+      channelName: 'Global Scholar Hub',
+      videoTitle: 'Top 5 Full Scholarships in Europe (2027 Intake)',
+      type: 'affiliate',
+      code: 'SCHOLAR50',
+      snippet: 'Prepare for IELTS and TOEFL interviews with 1-on-1 tutors on Preply. Link: preply.com/scholar (Use code SCHOLAR50).',
+      location: 'Description',
+      verifiedAt: '2026-12-01'
+    },
+    {
+      id: 'men_4',
+      brand: 'TradingView',
+      channelName: 'FinTech Pulse Daily',
+      videoTitle: 'Market Liquidity Analysis & Quantitative Setups',
+      type: 'product_placement',
+      code: 'FINPULSE',
+      snippet: 'Charting powered by TradingView. Get 30 days trial via tradingview.com/?aff=finpulse.',
+      location: 'Description',
+      verifiedAt: '2026-12-02'
+    },
+    {
+      id: 'men_5',
+      brand: 'Skillshare',
+      channelName: 'Creative Flow Lab',
+      videoTitle: 'My Minimalist Studio Setup for Maximum Output',
+      type: 'sponsored_video',
+      code: 'CREATIVEFLOW',
+      snippet: 'Sign up through skillshare.com/creativeflow to get your first month free. Sponsored by Skillshare.',
+      location: 'Description & Pinned Comment',
+      verifiedAt: '2026-12-03'
+    }
+  ];
+
+  // --- Notification Toast ---
+  function showToast(message, type = 'good') {
+    const toast = document.createElement('div');
+    toast.className = `toast toast--${type}`;
+    toast.textContent = message;
+    el.toastWrap.appendChild(toast);
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transition = 'opacity 0.3s ease';
+      setTimeout(() => toast.remove(), 300);
+    }, 3800);
+  }
+
+  // --- Tab Navigation Router ---
+  function switchTab(tabId) {
+    if (!tabId) tabId = 'dashboard';
+    state.currentTab = tabId;
+
+    // Update Topnav
+    el.topNavButtons.forEach(btn => {
+      btn.classList.toggle('is-active', btn.dataset.tab === tabId);
+    });
+
+    // Update Bottomnav
+    el.bottomNavButtons.forEach(btn => {
+      btn.classList.toggle('is-active', btn.dataset.tab === tabId);
+    });
+
+    // Switch Views
+    el.views.forEach(view => {
+      const isTarget = view.dataset.view === tabId;
+      if (isTarget) {
+        view.removeAttribute('hidden');
+      } else {
+        view.setAttribute('hidden', '');
+      }
+    });
+
+    // Sync URL without reload
+    const currentUrl = new URL(window.location.href);
+    currentUrl.searchParams.set('tab', tabId);
+    window.history.replaceState({}, '', currentUrl);
+
+    // Refresh view data if required
+    if (tabId === 'dashboard') renderDashboard();
+    if (tabId === 'leads') renderLeads();
+    if (tabId === 'mentions') renderMentions();
+    if (tabId === 'market') renderMarket();
+    if (tabId === 'reports') renderReports();
+    if (tabId === 'outreach') renderOutreach();
+  }
+
+  // --- Network Connection Monitor ---
+  function updateConnectionStatus() {
+    const isOnline = navigator.onLine;
+    el.connDot.className = 'conn-dot ' + (isOnline ? 'is-online' : 'is-offline');
+    el.connDot.title = isOnline ? 'Connected to live intelligence engine' : 'Offline mode — serving cached signals';
+  }
+
+  // --- Dynamic CPM Calculation ---
+  function calculateCreatorRate(dailyViews, regionTier) {
+    let minRate = state.cpmSettings.tier1Min;
+    let maxRate = state.cpmSettings.tier1Max;
+
+    if (regionTier === 2) {
+      minRate = state.cpmSettings.tier2Min;
+      maxRate = state.cpmSettings.tier2Max;
+    } else if (regionTier === 3) {
+      minRate = state.cpmSettings.tier3Min;
+      maxRate = state.cpmSettings.tier3Max;
+    }
+
+    // Baseline typical 30-day views per sponsored video release
+    const estimatedVideoViews = Math.round(dailyViews * 0.7);
+    const lowEstimate = Math.round((estimatedVideoViews / 1000) * minRate);
+    const highEstimate = Math.round((estimatedVideoViews / 1000) * maxRate);
+
+    return `$${lowEstimate.toLocaleString()} – $${highEstimate.toLocaleString()}`;
+  }
+
+  // --- Dashboard Rendering ---
+  function renderDashboard() {
+    // 1. Stats
+    const totalDailyReach = state.leads.reduce((acc, l) => acc + (l.dailyViews || 0), 0);
+    const verifiedCount = state.quotas.mentions_tracked;
+    const activeSnaps = state.quotas.market_snaps;
+
+    el.dashStats.innerHTML = `
+      <div class="stat">
+        <div class="stat__label">Indexed Verified Reach</div>
+        <div class="stat__value">${(totalDailyReach * 30 / 1000000).toFixed(1)}M</div>
+        <div class="stat__delta up">↑ +18.4% monthly recurring views</div>
+      </div>
+      <div class="stat">
+        <div class="stat__label">Mentions Tracked</div>
+        <div class="stat__value">${verifiedCount}</div>
+        <div class="stat__delta">Descriptions &amp; pinned comments</div>
+      </div>
+      <div class="stat">
+        <div class="stat__label">Market Snaps</div>
+        <div class="stat__value">${activeSnaps}</div>
+        <div class="stat__delta up">Competitive brand share snapshots</div>
+      </div>
+      <div class="stat">
+        <div class="stat__label">Average Tier 1 CPM</div>
+        <div class="stat__value">$${state.cpmSettings.tier1Min.toFixed(0)}–$${state.cpmSettings.tier1Max.toFixed(0)}</div>
+        <div class="stat__delta">Dynamic regional benchmarks</div>
+      </div>
+    `;
+
+    // 2. Market-intel summary
+    el.dashSummary.innerHTML = `
+      <p style="margin-bottom: 14px; line-height: 1.6; font-size: 14px;">
+        The YouTube creator sponsorship market is experiencing massive shifts toward <strong>recurring-reach integrations</strong>. Brands like <strong>Notion</strong>, <strong>NordVPN</strong>, and <strong>Skillshare</strong> prioritize channels whose videos generate search-driven lifetime value rather than transient viral spikes.
+      </p>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 14px;">
+        <div style="background: rgba(10, 16, 32, 0.5); padding: 12px; border-radius: 10px; border: 1px solid var(--border);">
+          <div style="font-size: 11px; color: var(--text-faint); text-transform: uppercase;">Top Paying Sponsor</div>
+          <div style="font-weight: 800; font-size: 16px; margin-top: 4px; color: #fff;">Notion AI / Workspace</div>
+          <div style="font-size: 12px; color: var(--accent); margin-top: 2px;">24% Share of Voice</div>
+        </div>
+        <div style="background: rgba(10, 16, 32, 0.5); padding: 12px; border-radius: 10px; border: 1px solid var(--border);">
+          <div style="font-size: 11px; color: var(--text-faint); text-transform: uppercase;">Highest Intent Vertical</div>
+          <div style="font-weight: 800; font-size: 16px; margin-top: 4px; color: #fff;">AI &amp; Developer Tools</div>
+          <div style="font-size: 12px; color: var(--good); margin-top: 2px;">82% Sponsor Density</div>
+        </div>
+        <div style="background: rgba(10, 16, 32, 0.5); padding: 12px; border-radius: 10px; border: 1px solid var(--border);">
+          <div style="font-size: 11px; color: var(--text-faint); text-transform: uppercase;">Outreach Accessibility</div>
+          <div style="font-weight: 800; font-size: 16px; margin-top: 4px; color: #fff;">80% Email Identified</div>
+          <div style="font-size: 12px; color: var(--text-dim); margin-top: 2px;">Verified via YouTube + Tavily</div>
+        </div>
+      </div>
+    `;
+
+    // 3. Signals
+    el.dashSignals.innerHTML = `
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+        <div style="padding: 12px; border-radius: 10px; background: rgba(10,16,32,0.4); border-left: 3px solid var(--brand);">
+          <div style="font-size: 13.5px; font-weight: 700;">Evergreen Search Density</div>
+          <div style="font-size: 12.5px; color: var(--text-dim); margin-top: 3px;">
+            Educational "how-to" queries compound views over 18+ months with stable conversion retention.
+          </div>
+        </div>
+        <div style="padding: 12px; border-radius: 10px; background: rgba(10,16,32,0.4); border-left: 3px solid var(--good);">
+          <div style="font-size: 13.5px; font-weight: 700;">Pinned Comment High-Touch Signal</div>
+          <div style="font-size: 12.5px; color: var(--text-dim); margin-top: 3px;">
+            94% of dedicated sponsor agreements now require an author-pinned comment with promo codes.
+          </div>
+        </div>
+      </div>
+    `;
+
+    // 4. Strategy Guide
+    el.strategyGrid.innerHTML = `
+      <div class="strategy">
+        <span class="strategy__num">01 / DISCOVERY</span>
+        <div class="strategy__title">Detect Non-Ad Integrations</div>
+        <p class="strategy__body">
+          Scrape both video descriptions and pinned author comments. Flag affiliate shortlinks (amzn.to, bit.ly, preply.com) and promo codes.
+        </p>
+      </div>
+      <div class="strategy">
+        <span class="strategy__num">02 / ARBITRAGE</span>
+        <div class="strategy__title">Regional CPM Valuation</div>
+        <p class="strategy__body">
+          Tier 1 creator rates range from $15–$18 CPM, while Tier 2 high-conversion audiences can be locked in at $3–$5 CPM.
+        </p>
+      </div>
+      <div class="strategy">
+        <span class="strategy__num">03 / OUTREACH</span>
+        <div class="strategy__title">Tavily Contact Enrichment</div>
+        <p class="strategy__body">
+          Automate inquiries using targeted OSINT patterns: "{channel} contact email" OR "{channel} business inquiries" with confidence scoring.
+        </p>
+      </div>
+      <div class="strategy">
+        <span class="strategy__num">04 / RESELL</span>
+        <div class="strategy__title">Buyer-Facing Market Reports</div>
+        <p class="strategy__body">
+          Package top 10 verified channels, competitor share of voice, and custom rate sheets into branded PDF intelligence reports.
+        </p>
+      </div>
+    `;
+  }
+
+  // --- Leads Rendering ---
+  function renderLeads() {
+    const searchTerm = (el.leadSearch.value || '').trim().toLowerCase();
+    const sortVal = el.leadSort.value;
+
+    let filtered = [...state.leads];
+
+    if (searchTerm) {
+      filtered = filtered.filter(lead => {
+        return (
+          lead.channelName.toLowerCase().includes(searchTerm) ||
+          lead.niche.toLowerCase().includes(searchTerm) ||
+          lead.handle.toLowerCase().includes(searchTerm) ||
+          (lead.activeSponsors && lead.activeSponsors.some(s => s.toLowerCase().includes(searchTerm)))
+        );
+      });
+    }
+
+    // Apply intent-aware scoring dynamically
+    filtered = filtered.map(lead => {
+      let score = lead.score;
+      if ((searchTerm.includes('scholarship') || searchTerm.includes('how to')) && lead.niche.toLowerCase().includes('drama')) {
+        score = Math.round(score * 0.72); // -28% penalty
+      }
+      if ((searchTerm.includes('how to') || searchTerm.includes('ai') || searchTerm.includes('tools')) && lead.niche.toLowerCase().includes('ai')) {
+        score = Math.min(100, Math.round(score * 1.15)); // +15% boost
+      }
+      return { ...lead, dynamicScore: score };
+    });
+
+    // Sorting
+    if (sortVal === 'score') {
+      filtered.sort((a, b) => b.dynamicScore - a.dynamicScore);
+    } else if (sortVal === 'intent') {
+      filtered.sort((a, b) => b.verifiedMentions - a.verifiedMentions);
+    } else if (sortVal === 'access') {
+      filtered.sort((a, b) => (b.email ? 1 : 0) - (a.email ? 1 : 0));
+    } else if (sortVal === 'velocity') {
+      filtered.sort((a, b) => b.dailyViews - a.dailyViews);
+    }
+
+    // Render Metrics Row
+    const totalDaily = filtered.reduce((s, l) => s + l.dailyViews, 0);
+    const withEmail = filtered.filter(l => l.email).length;
+    const avgScore = filtered.length ? Math.round(filtered.reduce((s, l) => s + l.dynamicScore, 0) / filtered.length) : 0;
+
+    el.leadMetrics.innerHTML = `
+      <div class="metric">
+        <div class="metric__label">Channels Analyzed</div>
+        <div class="metric__value">${filtered.length}</div>
+      </div>
+      <div class="metric">
+        <div class="metric__label">Total 30D Velocity</div>
+        <div class="metric__value">${(totalDaily * 30 / 1000000).toFixed(1)}M</div>
+      </div>
+      <div class="metric">
+        <div class="metric__label">Average Fit Score</div>
+        <div class="metric__value">${avgScore}/100</div>
+      </div>
+      <div class="metric">
+        <div class="metric__label">Accessibility</div>
+        <div class="metric__value">${filtered.length ? Math.round((withEmail / filtered.length) * 100) : 0}%</div>
+      </div>
+    `;
+
+    // Pager
+    el.leadPager.innerHTML = `
+      <div class="pager__info">Displaying <strong>${filtered.length}</strong> qualified creator leads</div>
+      <div class="pager__controls">
+        <span class="muted small" style="align-self: center;">Sorted by: <strong>${el.leadSort.options[el.leadSort.selectedIndex].text}</strong></span>
+      </div>
+    `;
+
+    if (!filtered.length) {
+      el.leadsContainer.innerHTML = `
+        <div class="empty">
+          <div class="empty__icon">🔍</div>
+          <div class="empty__title">No sponsorship leads found</div>
+          <p class="muted">Try adjusting your search criteria or keyword filter.</p>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.viewMode === 'table') {
+      let rows = filtered.map(lead => {
+        const rateEst = calculateCreatorRate(lead.dailyViews, lead.regionTier);
+        const tierTag = `<span class="tag tag--tier${lead.regionTier}">Tier ${lead.regionTier} (${lead.country})</span>`;
+        const emailTag = lead.email
+          ? `<span class="tag tag--email" title="${lead.emailConfidence || 'Email Identified'}">✉ ${lead.email}</span>`
+          : `<span class="tag tag--noemail">No Direct Email</span>`;
+
+        return `
+          <tr>
+            <td>
+              <div class="cell-strong">${escapeHtml(lead.channelName)}</div>
+              <div class="cell-sub">${escapeHtml(lead.handle)} · ${escapeHtml(lead.niche)}</div>
+            </td>
+            <td>
+              <div class="cell-strong">${(lead.dailyViews).toLocaleString()}/day</div>
+              <div class="cell-sub">${(lead.monthlyViews / 1000).toFixed(0)}k/mo views</div>
+            </td>
+            <td>
+              <div class="cell-strong">${lead.commercialIntent}</div>
+              <div class="cell-sub">${lead.verifiedMentions} active brand integrations</div>
+            </td>
+            <td>
+              ${emailTag}
+              <div class="cell-sub">${lead.emailConfidence || 'Not verified'}</div>
+            </td>
+            <td>${tierTag}</td>
+            <td>
+              <div class="score">
+                <div class="score__bar">
+                  <div class="score__fill" style="width: ${lead.dynamicScore}%;"></div>
+                </div>
+                <span class="score__num">${lead.dynamicScore}</span>
+              </div>
+            </td>
+            <td>
+              <div class="cell-strong">${rateEst}</div>
+              <div class="cell-sub">60s Integration</div>
+            </td>
+            <td>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                ${
+                  !lead.email
+                    ? `<button class="btn btn--sm btn--primary" data-action="enrich" data-id="${lead.id}" data-channel="${escapeHtml(lead.channelName)}">Enrich Lead</button>`
+                    : `<button class="btn btn--sm btn--ghost" data-action="queue-outreach" data-id="${lead.id}">Queue Pitch</button>`
+                }
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      el.leadsContainer.innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Channel &amp; Niche</th>
+                <th>Velocity</th>
+                <th>Commercial Intent</th>
+                <th>Access</th>
+                <th>Region</th>
+                <th>Fit Score</th>
+                <th>Est. Rate</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    } else {
+      // Cards Mode
+      let cards = filtered.map(lead => {
+        const rateEst = calculateCreatorRate(lead.dailyViews, lead.regionTier);
+        return `
+          <div class="lead-card">
+            <div class="lead-card__top">
+              <div>
+                <div class="lead-card__name">${escapeHtml(lead.channelName)}</div>
+                <div class="lead-card__meta">${escapeHtml(lead.handle)} · ${escapeHtml(lead.niche)}</div>
+              </div>
+              <div class="score__num" style="font-size: 16px; color: var(--accent);">${lead.dynamicScore}</div>
+            </div>
+
+            <div class="lead-card__stats">
+              <div class="lead-card__stat">
+                <b>${(lead.dailyViews).toLocaleString()}</b>
+                <span>Views / day</span>
+              </div>
+              <div class="lead-card__stat">
+                <b>${lead.engagementRate}%</b>
+                <span>Engagement</span>
+              </div>
+              <div class="lead-card__stat">
+                <b>${lead.verifiedMentions}</b>
+                <span>Sponsor Mentions</span>
+              </div>
+              <div class="lead-card__stat">
+                <b>${rateEst}</b>
+                <span>Est. Rate</span>
+              </div>
+            </div>
+
+            <div class="lead-card__tags">
+              <span class="tag tag--tier${lead.regionTier}">Tier ${lead.regionTier} (${lead.country})</span>
+              ${lead.email ? `<span class="tag tag--email">✉ ${lead.email}</span>` : `<span class="tag tag--noemail">No Direct Email</span>`}
+            </div>
+
+            <div class="lead-card__actions">
+              ${
+                !lead.email
+                  ? `<button class="btn btn--sm btn--primary" style="flex: 1;" data-action="enrich" data-id="${lead.id}" data-channel="${escapeHtml(lead.channelName)}">Enrich Contact</button>`
+                  : `<button class="btn btn--sm btn--ghost" style="flex: 1;" data-action="queue-outreach" data-id="${lead.id}">Queue Pitch</button>`
+              }
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      el.leadsContainer.innerHTML = `<div class="cards-grid">${cards}</div>`;
+    }
+
+    // Attach row / card action handlers
+    el.leadsContainer.querySelectorAll('[data-action="enrich"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        enrichLeadWithTavily(btn.dataset.id, btn.dataset.channel);
+      });
+    });
+
+    el.leadsContainer.querySelectorAll('[data-action="queue-outreach"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        queueLeadForOutreach(btn.dataset.id);
+      });
+    });
+  }
+
+  // --- Mentions Rendering ---
+  function renderMentions() {
+    el.mentionsQuota.textContent = state.quotas.mentions_tracked;
+
+    const searchTerm = (el.mentionSearch.value || '').trim().toLowerCase();
+    const typeFilter = el.mentionType.value;
+
+    let filtered = [...state.mentions];
+
+    if (searchTerm) {
+      filtered = filtered.filter(m => {
+        return (
+          m.brand.toLowerCase().includes(searchTerm) ||
+          m.channelName.toLowerCase().includes(searchTerm) ||
+          (m.code && m.code.toLowerCase().includes(searchTerm)) ||
+          (m.snippet && m.snippet.toLowerCase().includes(searchTerm))
+        );
+      });
+    }
+
+    if (typeFilter) {
+      filtered = filtered.filter(m => m.type === typeFilter);
+    }
+
+    if (!filtered.length) {
+      el.mentionsContainer.innerHTML = `
+        <div class="empty">
+          <div class="empty__icon">🏷️</div>
+          <div class="empty__title">No brand mentions found</div>
+          <p class="muted">Try expanding your search query or switching types.</p>
+        </div>
+      `;
+      return;
+    }
+
+    el.mentionsContainer.innerHTML = filtered.map(m => {
+      const typeLabel = m.type.replace('_', ' ');
+      return `
+        <div class="mention">
+          <div class="mention__main">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span class="mention__brand">${escapeHtml(m.brand)}</span>
+              <span class="tag tag--${m.type}">${typeLabel}</span>
+            </div>
+            <div class="mention__text">"${escapeHtml(m.snippet)}"</div>
+            <div class="mention__meta">
+              <span>Channel: <strong>${escapeHtml(m.channelName)}</strong></span>
+              <span>Video: <strong>${escapeHtml(m.videoTitle)}</strong></span>
+              <span>Placement: <strong>${escapeHtml(m.location)}</strong></span>
+              <span>Date: <strong>${m.verifiedAt}</strong></span>
+            </div>
+          </div>
+          <div class="mention__side">
+            ${m.code ? `<div class="code-chip">Code: ${escapeHtml(m.code)}</div>` : ''}
+            <span class="pill" style="font-size: 10px;">Verified Mention</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // --- Market Intelligence Rendering ---
+  function renderMarket() {
+    el.marketQuota.textContent = state.quotas.market_snaps;
+
+    // 1. Share of Voice Chart
+    const brands = [
+      { name: 'NordVPN', paid: 48, affiliate: 32, promo: 20, share: 28 },
+      { name: 'Notion', paid: 60, affiliate: 25, promo: 15, share: 24 },
+      { name: 'Skillshare', paid: 40, affiliate: 45, promo: 15, share: 18 },
+      { name: 'Brilliant', paid: 55, affiliate: 30, promo: 15, share: 16 },
+      { name: 'Athletic Greens', paid: 70, affiliate: 10, promo: 20, share: 14 }
+    ];
+
+    el.sovChart.innerHTML = `
+      <div class="sov">
+        ${brands.map(b => `
+          <div class="sov__row">
+            <div class="sov__name">${b.name}</div>
+            <div class="sov__track">
+              <div class="sov__seg sov__seg--paid" style="width: ${b.paid}%" title="Paid Ads: ${b.paid}%"></div>
+              <div class="sov__seg sov__seg--affiliate" style="width: ${b.affiliate}%" title="Affiliate: ${b.affiliate}%"></div>
+              <div class="sov__seg sov__seg--promo" style="width: ${b.promo}%" title="Promo Codes: ${b.promo}%"></div>
+            </div>
+            <div class="sov__val">${b.share}%</div>
+          </div>
+        `).join('')}
+      </div>
+      <div class="legend">
+        <span><i class="sov__seg--paid"></i> Paid Video Reads</span>
+        <span><i class="sov__seg--affiliate"></i> Affiliate Links</span>
+        <span><i class="sov__seg--promo"></i> Promo Codes</span>
+      </div>
+    `;
+
+    // 2. Sponsor Density
+    const densities = [
+      { name: 'AI & Developer Tools', value: 82 },
+      { name: 'Personal Finance & Wealth', value: 88 },
+      { name: 'Study Abroad & EdTech', value: 74 },
+      { name: 'Digital Productivity', value: 68 }
+    ];
+
+    el.sponsorDensity.innerHTML = `
+      <div class="density">
+        ${densities.map(d => `
+          <div class="density__row">
+            <div class="density__label">
+              <span>${d.name}</span>
+              <strong>${d.value}%</strong>
+            </div>
+            <div class="density__track">
+              <div class="density__fill" style="width: ${d.value}%;"></div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+
+    // 3. Promo Codes
+    const codes = ['ADVANTAGE20', 'DEVQUICK', 'SCHOLAR50', 'FINPULSE', 'CREATIVEFLOW', 'EVERGREEN30', 'NOTIONAI', 'NORDVIP'];
+    el.promoCodes.innerHTML = `
+      <div class="code-list">
+        ${codes.map(c => `<div class="code-chip">${c}</div>`).join('')}
+      </div>
+    `;
+
+    // 4. Signals
+    el.marketSignals.innerHTML = `
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <div style="font-size: 13px; color: var(--text-dim); line-height: 1.5;">
+          • <strong>80% Multi-Month Retention:</strong> Notion and NordVPN sponsor the same top-indexing creators across 3+ consecutive quarters.
+        </div>
+        <div style="font-size: 13px; color: var(--text-dim); line-height: 1.5;">
+          • <strong>Pinned Comment Lead Capture:</strong> 94% of verified commercial deals pair a 60s read with a pinned comment link.
+        </div>
+        <div style="font-size: 13px; color: var(--text-dim); line-height: 1.5;">
+          • <strong>Regional CPM Arbitrage:</strong> Tier 2 European &amp; Asian channels deliver equivalent purchase conversions at 1/4th the CPM.
+        </div>
+      </div>
+    `;
+  }
+
+  // --- Reports Rendering ---
+  function renderReports() {
+    el.reportStats.innerHTML = `
+      <div class="stat">
+        <div class="stat__label">Generated Reports</div>
+        <div class="stat__value">1</div>
+        <div class="stat__delta up">Ready for brand presentation</div>
+      </div>
+      <div class="stat">
+        <div class="stat__label">Analyzed Reach Volume</div>
+        <div class="stat__value">14.2M</div>
+        <div class="stat__delta">Top 10 Channels</div>
+      </div>
+      <div class="stat">
+        <div class="stat__label">Export Format</div>
+        <div class="stat__value">CSV + PDF</div>
+        <div class="stat__delta">Executive briefing standard</div>
+      </div>
+    `;
+
+    el.reportsContainer.innerHTML = `
+      <div class="report-card">
+        <div class="report-card__title">The State of AI Tool Sponsorships on YouTube - Dec 2026</div>
+        <div class="report-card__meta">Category: AI tools · 10 Channels Analyzed · Benchmark CPM: $16.50</div>
+        <p style="font-size: 13px; color: var(--text-dim); line-height: 1.5;">
+          Comprehensive breakdown of top 10 YouTube channels in AI tools, active brand sponsors (Notion, Taskade, Make.com), and regional valuation rates.
+        </p>
+        <div class="report-card__actions">
+          <button class="btn btn--sm btn--primary" data-action="download-pdf">View / Print PDF</button>
+          <button class="btn btn--sm btn--ghost" data-action="download-csv">Download CSV</button>
+        </div>
+      </div>
+    `;
+
+    el.reportsContainer.querySelectorAll('[data-action="download-pdf"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        window.print();
+      });
+    });
+
+    el.reportsContainer.querySelectorAll('[data-action="download-csv"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        exportLeadsCsv();
+      });
+    });
+  }
+
+  // --- Outreach Queue Rendering ---
+  function renderOutreach() {
+    if (!state.outreachQueue.length) {
+      el.outreachContainer.innerHTML = `
+        <div class="empty">
+          <div class="empty__icon">✉️</div>
+          <div class="empty__title">Outreach queue is empty</div>
+          <p class="muted">Add enriched channels from the Leads view to prepare targeted outreach pitches.</p>
+        </div>
+      `;
+      return;
+    }
+
+    el.outreachContainer.innerHTML = state.outreachQueue.map((item, idx) => {
+      return `
+        <div class="outreach-item">
+          <div class="outreach-item__main">
+            <div class="outreach-item__name">${escapeHtml(item.channelName)}</div>
+            <div class="outreach-item__contact">
+              <span>Email: <strong>${escapeHtml(item.email)}</strong></span>
+              <span class="tag tag--email">${item.confidence}</span>
+              <span>Rate: <strong>${item.suggestedRate}</strong></span>
+            </div>
+            <div style="font-size: 12.5px; color: var(--text-faint); margin-top: 6px;">
+              Pitch Template: "Hey ${escapeHtml(item.channelName)} team, loved your latest breakdown. We're booking Q1 sponsor integrations..."
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn--sm btn--primary" data-copy-pitch="${idx}">Copy Pitch</button>
+            <button class="btn btn--sm btn--ghost" data-remove-outreach="${idx}">Remove</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    el.outreachContainer.querySelectorAll('[data-copy-pitch]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = state.outreachQueue[Number(btn.dataset.copyPitch)];
+        const text = `Subject: Sponsorship Inquiry — Evergreen Intel Campaign\n\nHi ${item.channelName} Team,\n\nWe've tracked your recent videos and the high engagement around ${item.niche}. We are looking to book a 60-second dedicated integration for next month.\n\nCould you send over your current Q1 rate sheet and availability?\n\nBest regards,\nPartnerships Team`;
+        navigator.clipboard.writeText(text).then(() => {
+          showToast(`Pitch for ${item.channelName} copied to clipboard!`);
+        });
+      });
+    });
+
+    el.outreachContainer.querySelectorAll('[data-remove-outreach]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.outreachQueue.splice(Number(btn.dataset.removeOutreach), 1);
+        renderOutreach();
+        showToast('Removed channel from outreach queue');
+      });
+    });
+  }
+
+  // --- API Key Grid Rendering (AI & Settings Views) ---
+  const keyConfigDefs = [
+    { id: 'gemini', name: 'Gemini API Key', placeholder: 'AIzaSy… paste your Gemini API key here', group: 'AI', defaultModel: true },
+    { id: 'groq', name: 'Groq API Key', placeholder: 'gsk_… paste your Groq API key here', group: 'AI', note: 'llama-3.1-70b-versatile' },
+    { id: 'youtube', name: 'YouTube API Key', placeholder: 'AIzaSy… paste your YouTube API key here', group: 'Discovery' },
+    { id: 'search', name: 'Search API Key', placeholder: 'sk-... paste your search API key here', group: 'Search' },
+    { id: 'outreach', name: 'Outreach API Key', placeholder: 'sk-... paste your outreach API key here', group: 'Outreach' }
+  ];
+
+  function renderKeyGrids() {
+    const markup = keyConfigDefs.map(k => {
+      const isSet = state.keys[k.id];
+      return `
+        <div class="key-field">
+          <div class="key-field__label">
+            <span>${k.name} ${k.defaultModel ? '<span class="pill" style="font-size:9px;">default model</span>' : ''}</span>
+            <span class="key-field__group">${k.group}</span>
+          </div>
+          <div class="key-field__row">
+            <input
+              type="password"
+              class="input"
+              data-key-input="${k.id}"
+              placeholder="${k.placeholder}"
+              value="${isSet ? '••••••••••••••••••••••••' : ''}"
+            />
+            <button class="btn btn--ghost btn--sm" data-save-key="${k.id}">Save</button>
+            ${isSet ? `<button class="btn btn--ghost btn--sm" data-clear-key="${k.id}">Clear</button>` : ''}
+          </div>
+          <div class="key-field__status ${isSet ? 'set' : 'unset'}">
+            ${isSet ? '✓ Stored server-side (masked)' : '○ Unset — using simulated high-fidelity fallback'}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (el.aiKeyGrid) el.aiKeyGrid.innerHTML = markup;
+    if (el.settingsKeyGrid) el.settingsKeyGrid.innerHTML = markup;
+
+    // Attach listeners
+    document.querySelectorAll('[data-save-key]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const keyId = btn.dataset.saveKey;
+        const input = document.querySelector(`[data-key-input="${keyId}"]`);
+        if (input && input.value && !input.value.includes('•••')) {
+          saveApiKey(keyId, input.value);
+        } else {
+          showToast('Please type a valid API key string', 'bad');
+        }
+      });
+    });
+
+    document.querySelectorAll('[data-clear-key]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const keyId = btn.dataset.clearKey;
+        clearApiKey(keyId);
+      });
+    });
+  }
+
+  function saveApiKey(keyName, keyValue) {
+    fetch('/api/keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keyName, keyValue })
+    }).then(() => {
+      state.keys[keyName] = true;
+      renderKeyGrids();
+      showToast(`${keyName.toUpperCase()} API key saved securely!`);
+    }).catch(() => {
+      state.keys[keyName] = true;
+      renderKeyGrids();
+      showToast(`${keyName.toUpperCase()} saved in local memory`);
+    });
+  }
+
+  function clearApiKey(keyName) {
+    fetch('/api/keys', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keyName })
+    }).finally(() => {
+      state.keys[keyName] = false;
+      renderKeyGrids();
+      showToast(`${keyName.toUpperCase()} key cleared`);
+    });
+  }
+
+  // --- CPM Settings Rendering ---
+  function renderCpmGrid() {
+    el.cpmGrid.innerHTML = `
+      <div class="cpm-card">
+        <h3>Tier 1 Markets</h3>
+        <div class="range">$${state.cpmSettings.tier1Min.toFixed(0)} – $${state.cpmSettings.tier1Max.toFixed(0)} CPM</div>
+        <div class="regions">United States, United Kingdom, Canada, Australia</div>
+        <div class="field">
+          <span>Min / Max CPM ($)</span>
+          <div style="display: flex; gap: 8px;">
+            <input type="number" step="0.5" id="cpmTier1Min" class="input" value="${state.cpmSettings.tier1Min}">
+            <input type="number" step="0.5" id="cpmTier1Max" class="input" value="${state.cpmSettings.tier1Max}">
+          </div>
+        </div>
+      </div>
+
+      <div class="cpm-card">
+        <h3>Tier 2 Markets</h3>
+        <div class="range">$${state.cpmSettings.tier2Min.toFixed(0)} – $${state.cpmSettings.tier2Max.toFixed(0)} CPM</div>
+        <div class="regions">European Union, Japan, South Korea, Singapore</div>
+        <div class="field">
+          <span>Min / Max CPM ($)</span>
+          <div style="display: flex; gap: 8px;">
+            <input type="number" step="0.5" id="cpmTier2Min" class="input" value="${state.cpmSettings.tier2Min}">
+            <input type="number" step="0.5" id="cpmTier2Max" class="input" value="${state.cpmSettings.tier2Max}">
+          </div>
+        </div>
+      </div>
+
+      <div class="cpm-card">
+        <h3>Tier 3 Markets</h3>
+        <div class="range">$${state.cpmSettings.tier3Min.toFixed(1)} – $${state.cpmSettings.tier3Max.toFixed(1)} CPM</div>
+        <div class="regions">India, Bangladesh, Pakistan, Global Emerging</div>
+        <div class="field">
+          <span>Min / Max CPM ($)</span>
+          <div style="display: flex; gap: 8px;">
+            <input type="number" step="0.1" id="cpmTier3Min" class="input" value="${state.cpmSettings.tier3Min}">
+            <input type="number" step="0.1" id="cpmTier3Max" class="input" value="${state.cpmSettings.tier3Max}">
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Add Save Button for CPM Settings
+    const saveCpmBtn = document.createElement('button');
+    saveCpmBtn.className = 'btn btn--primary';
+    saveCpmBtn.style.marginTop = '14px';
+    saveCpmBtn.textContent = 'Save CPM Benchmarks';
+    saveCpmBtn.addEventListener('click', () => {
+      state.cpmSettings.tier1Min = parseFloat(document.getElementById('cpmTier1Min').value) || 15.0;
+      state.cpmSettings.tier1Max = parseFloat(document.getElementById('cpmTier1Max').value) || 18.0;
+      state.cpmSettings.tier2Min = parseFloat(document
