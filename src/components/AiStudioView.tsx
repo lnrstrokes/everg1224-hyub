@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { IntegrationStatus } from '../types';
-import { Cpu, Sparkles, Send, ShieldCheck, CheckCircle, ExternalLink } from 'lucide-react';
+import { apiFetchJson } from '../utils/apiFetch';
+import { Cpu, Sparkles, Send, ShieldCheck, CheckCircle, ExternalLink, Settings } from 'lucide-react';
 
 interface AiStudioViewProps {
   integrationStatus: IntegrationStatus;
+  onOpenSettings?: () => void;
 }
 
 interface SourceItem {
@@ -11,7 +13,7 @@ interface SourceItem {
   title: string;
 }
 
-export const AiStudioView: React.FC<AiStudioViewProps> = ({ integrationStatus }) => {
+export const AiStudioView: React.FC<AiStudioViewProps> = ({ integrationStatus, onOpenSettings }) => {
   const [prompt, setPrompt] = useState('');
   const [model, setModel] = useState('gemini-4-hydrogen');
   const [loading, setLoading] = useState(false);
@@ -24,12 +26,10 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ integrationStatus })
     setResult(null);
     setSources([]);
     try {
-      const res = await fetch('/api/ai/query', {
+      const { data } = await apiFetchJson('/api/ai/query', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt, model }),
       });
-      const data = await res.json();
       if (data.success) {
         setResult(data.result);
         setSources(data.sources || []);
@@ -151,29 +151,47 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ integrationStatus })
         )}
       </div>
 
-      {/* Read-Only Server Integration Status */}
+      {/* Connected Services Status + Quick Settings Button */}
       <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-6 space-y-4">
-        <h3 className="text-base font-bold text-white">Connected Server Environment Services</h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between">
-            <span className="text-sm font-semibold text-white">Gemini AI</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h3 className="text-base font-bold text-white">Connected API Services (Primary &amp; Partner Failover)</h3>
+          {onOpenSettings && (
+            <button
+              onClick={onOpenSettings}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-semibold transition-all"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>Edit / Add API Keys</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs sm:text-sm font-semibold text-white">Gemini AI</span>
             <span className={`text-xs flex items-center gap-1 ${integrationStatus.gemini ? 'text-emerald-400' : 'text-amber-300'}`}>
-              <CheckCircle className="w-3.5 h-3.5" />
-              {integrationStatus.gemini ? 'Active' : 'Set GEMINI_API_KEY in Secrets'}
+              <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+              {integrationStatus.gemini ? integrationStatus.geminiSource || 'Active' : 'Add Key'}
             </span>
           </div>
-          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between">
-            <span className="text-sm font-semibold text-white">YouTube Data API v3</span>
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs sm:text-sm font-semibold text-white">YouTube Primary</span>
             <span className={`text-xs flex items-center gap-1 ${integrationStatus.youtube ? 'text-emerald-400' : 'text-amber-300'}`}>
-              <CheckCircle className="w-3.5 h-3.5" />
-              {integrationStatus.youtube ? 'Active' : 'Set YOUTUBE_API_KEY in Secrets'}
+              <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+              {integrationStatus.youtube ? integrationStatus.youtubeSource || 'Active' : 'Add Key'}
             </span>
           </div>
-          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between">
-            <span className="text-sm font-semibold text-white">Tavily Web OSINT</span>
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-emerald-500/20 flex items-center justify-between gap-2">
+            <span className="text-xs sm:text-sm font-semibold text-emerald-300">Partner YouTube</span>
+            <span className={`text-xs flex items-center gap-1 ${integrationStatus.youtubePartner ? 'text-emerald-400' : 'text-slate-400'}`}>
+              <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+              {integrationStatus.youtubePartner ? integrationStatus.youtubePartnerSource || 'Active' : 'Optional'}
+            </span>
+          </div>
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs sm:text-sm font-semibold text-white">Tavily OSINT</span>
             <span className={`text-xs flex items-center gap-1 ${integrationStatus.tavily ? 'text-emerald-400' : 'text-slate-400'}`}>
-              <CheckCircle className="w-3.5 h-3.5" />
-              {integrationStatus.tavily ? 'Active' : 'Optional (Grounded Fallback)'}
+              <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+              {integrationStatus.tavily ? integrationStatus.tavilySource || 'Active' : 'Fallback'}
             </span>
           </div>
         </div>

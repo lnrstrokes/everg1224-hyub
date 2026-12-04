@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Mention, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
+import { apiFetchJson } from '../utils/apiFetch';
 import {
   Search,
   Tag,
@@ -140,9 +141,8 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
   const handleRefineDraft = async (m: Mention) => {
     setRefiningId(m.id);
     try {
-      const res = await fetch('/api/ai/comment-draft', {
+      const { data } = await apiFetchJson('/api/ai/comment-draft', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           channelName: m.channelName,
           videoTitle: m.videoTitle,
@@ -154,7 +154,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
             : 'informing creator of adding channel to vetted roster eligible for paid brand sponsorship earnings',
         }),
       });
-      const data = await res.json();
       if (data.success && data.draft) {
         onUpdateCommentDraft(m.id, data.draft);
       }

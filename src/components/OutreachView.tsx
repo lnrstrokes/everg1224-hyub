@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Lead, Mention, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
+import { apiFetchJson } from '../utils/apiFetch';
 import {
   Send,
   Copy,
@@ -120,9 +121,8 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
   const handleRefine = async (item: OutreachItem, idx: number) => {
     setRefiningIdx(idx);
     try {
-      const res = await fetch('/api/ai/comment-draft', {
+      const { data } = await apiFetchJson('/api/ai/comment-draft', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           channelName: item.channelName,
           videoTitle: item.topVideoTitle || item.niche,
@@ -133,7 +133,6 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             : 'informing creator of adding channel to vetted roster eligible for paid brand sponsorship earnings',
         }),
       });
-      const data = await res.json();
       if (data.success && data.draft) {
         onUpdateQueueComment(idx, data.draft);
       }
@@ -177,9 +176,8 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
         : `${brandAnalytics.sponsoredCount} sponsored videos totaled ${brandAnalytics.totalCompetitorViews.toLocaleString()} views in this window.`;
 
     try {
-      const res = await fetch('/api/ai/brand-pitch', {
+      const { data } = await apiFetchJson('/api/ai/brand-pitch', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           targetBrand: targetBrand.trim() || 'Growth Marketing Partner',
           category: categoryFilter || 'Discovered Niche',
@@ -192,7 +190,6 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             .slice(0, 8),
         }),
       });
-      const data = await res.json();
       if (data.success && data.pitch) {
         setGeneratedPitch(data.pitch);
         onNotify('Generated data-backed B2B Brand Pitch!', 'good');

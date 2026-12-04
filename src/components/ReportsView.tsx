@@ -12,8 +12,11 @@ import {
   ArrowUpDown,
   Filter,
   Calendar,
+  PenTool,
+  Copy,
 } from 'lucide-react';
 import { Lead, Mention, SavedReport, DateWindow } from '../types';
+import { apiFetchJson } from '../utils/apiFetch';
 
 interface ReportsViewProps {
   leads: Lead[];
@@ -32,7 +35,10 @@ interface ReportsViewProps {
   onExportReportCsv: (report: SavedReport) => void;
   onExportSessionCsv: () => void;
   onCopyShareReport: (report: SavedReport) => void;
+  onNotify: (msg: string, type?: 'good' | 'bad' | 'info') => void;
 }
+
+type RepurposeFormat = 'article' | 'linkedin' | 'x_thread' | 'social_outreach';
 
 // Safe lightweight Markdown renderer without dangerouslySetInnerHTML
 function renderSafeMarkdown(md: string) {
@@ -93,6 +99,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onExportReportCsv,
   onExportSessionCsv,
   onCopyShareReport,
+  onNotify,
 }) => {
   const [title, setTitle] = useState('');
   const [reportType, setReportType] = useState<SavedReport['reportType']>('full_market');
@@ -104,6 +111,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [listCategoryFilter, setListCategoryFilter] = useState('');
   const [listSortBy, setListSortBy] = useState<'newest' | 'views' | 'channels' | 'title'>('newest');
   const [sharedId, setSharedId] = useState<string | null>(null);
+
+  // Unique Content & Social Outreach Generator (per selected report)
+  const [contentFormat, setContentFormat] = useState<RepurposeFormat>('article');
+  const [customAngle, setCustomAngle] = useState('');
+  const [generatingContent, setGeneratingContent] = useState(false);
+  const [generatedByKey, setGeneratedByKey] = useState<Record<string, string>>({});
+  const [copiedContent, setCopiedContent] = useState(false);
 
   const sessionCategories = useMemo(
     () => Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[],
@@ -132,6 +146,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const activeReport =
     savedReports.find((r) => r.id === activeReportId) || filteredReports[0] || savedReports[0] || null;
 
+  const contentCacheKey = activeReport ? `${activeReport.id}_${contentFormat}` : '';
+  const activeGeneratedContent = contentCacheKey ? generatedByKey[contentCacheKey] || '' : '';
+
   const handleCreateReport = async (e: React.FormEvent) => {
     e.preventDefault();
     setGenerating(true);
@@ -148,11 +165,67 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   };
 
+  const handleGenerateRepurposedContent = async () => {
+    if (!activeReport) return;
+    setGeneratingContent(true);
+    try {
+      const { data } = await apiFetchJson('/api/reports/repurpose', {
+        method: 'POST',
+        body: JSON.stringify({
+          reportTitle: activeReport.title,
+          category: activeReport.category,
+          reportType: activeReport.reportType,
+          channelsCount: activeReport.channelsCount,
+          videosCount: activeReport.videosCount,
+          totalViews: activeReport.totalViews,
+          markdown: activeReport.markdown,
+          mentions: activeReport.mentions,
+          format: contentFormat,
+          customAngle: customAngle.trim(),
+        }),
+      });
+      if (data.success && data.content) {
+        setGeneratedByKey((prev) => ({
+          ...prev,
+          [`${activeReport.id}_${contentFormat}`]: data.content,
+        }));
+        onNotify(`Generated unique ${contentFormat.replace('_', ' ')} from "${activeReport.title}"!`);
+      } else {
+        onNotify(data.error || 'Failed to generate unique content.', 'bad');
+      }
+    } catch (err: any) {
+      onNotify(err.message || 'Network error generating content.', 'bad');
+    } finally {
+      setGeneratingContent(false);
+    }
+  };
+
+  const handleDownloadContentMd = () => {
+    if (!activeReport || !activeGeneratedContent) return;
+    const blob = new Blob([activeGeneratedContent], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${activeReport.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_${contentFormat}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onNotify('Downloaded Markdown content!');
+  };
+
   const formatViews = (v: number) => {
     if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
     if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
     return String(v);
   };
+
+  const formatOptions: { id: RepurposeFormat; label: string }[] = [
+    { id: 'article', label: 'Blog / SEO Article' },
+    { id: 'linkedin', label: 'LinkedIn Post' },
+    { id: 'x_thread', label: 'X / Twitter Thread' },
+    { id: 'social_outreach', label: 'Social DM / Outreach' },
+  ];
 
   return (
     <div className="space-y-6">
@@ -162,10 +235,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <FileText className="w-5 h-5 text-emerald-400" />
-              <h2 className="text-lg sm:text-xl font-bold text-white">Selectable Intelligence Reports Hub</h2>
+              <h2 className="text-lg sm:text-xl font-bold text-white">Selectable Intelligence Reports &amp; Content Studio</h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Build live reports from any category, date range, or bulk video selection — sort, preview, share, or export CSV/PDF.
+              Build live reports from any category or selection, then turn any selected report into unique articles and social outreach.
             </p>
           </div>
 
@@ -246,7 +319,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <h3 className="text-sm font-bold text-white">Saved Reports ({filteredReports.length})</h3>
           </div>
 
-          {/* Sort & Categorize Saved Reports */}
           <div className="grid grid-cols-2 gap-2">
             <div className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2">
               <Filter className="w-3 h-3 text-slate-400 shrink-0" />
@@ -281,7 +353,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
           {filteredReports.length === 0 ? (
             <div className="p-6 rounded-xl bg-slate-950/50 border border-slate-800 text-center text-xs text-slate-400">
-              No saved reports yet. Search YouTube above and click <strong className="text-white">&quot;Generate &amp; Save Report&quot;</strong> or select videos in Video Explorer to create one.
+              No saved reports yet. Search YouTube above and click <strong className="text-white">&quot;Generate &amp; Save Report&quot;</strong> or select videos in Video Explorer.
             </div>
           ) : (
             <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-1">
@@ -327,7 +399,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <FileText className="w-10 h-10 text-slate-500 mx-auto mb-3" />
               <h3 className="text-lg font-bold text-white">Select or Generate a Report</h3>
               <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-                Generate a report above or bulk-select videos/leads in Explorer to save a custom intelligence briefing you can share and export anytime.
+                Generate a report above or bulk-select videos/leads in Explorer to save a briefing and repurpose it into unique articles and social outreach.
               </p>
             </div>
           ) : (
@@ -379,6 +451,104 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
+              </div>
+
+              {/* Unique Article & Social Media Outreach Generator */}
+              <div className="bg-gradient-to-br from-indigo-950/50 via-slate-900/80 to-slate-900/70 backdrop-blur-md rounded-2xl border border-indigo-500/30 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <PenTool className="w-4 h-4 text-indigo-400" />
+                      <h4 className="text-sm sm:text-base font-bold text-white">
+                        Generate Unique Article &amp; Social Outreach (From Selected Report)
+                      </h4>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Synthesizes 100% original articles, LinkedIn posts, X threads, and outreach messages grounded strictly in &quot;{activeReport.title}&quot;.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {formatOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setContentFormat(opt.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                        contentFormat === opt.id
+                          ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                          : 'bg-slate-950/70 text-slate-300 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={customAngle}
+                    onChange={(e) => setCustomAngle(e.target.value)}
+                    placeholder="Optional unique angle or audience (e.g., 'Contrarian brief for SaaS CMOs', 'Case study spotlight')..."
+                    className="flex-1 bg-slate-950/90 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGenerateRepurposedContent}
+                    disabled={generatingContent}
+                    className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50 shrink-0"
+                  >
+                    {generatingContent ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                    <span>{generatingContent ? 'Writing Unique Copy...' : 'Generate Unique Content'}</span>
+                  </button>
+                </div>
+
+                {activeGeneratedContent && (
+                  <div className="space-y-2.5 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider">
+                        Editable {formatOptions.find((f) => f.id === contentFormat)?.label} Draft
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(activeGeneratedContent).then(() => {
+                              setCopiedContent(true);
+                              onNotify('Copied generated content to clipboard!');
+                              setTimeout(() => setCopiedContent(false), 2000);
+                            });
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-all"
+                        >
+                          {copiedContent ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedContent ? 'Copied!' : 'Copy Content'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadContentMd}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Save .MD</span>
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      value={activeGeneratedContent}
+                      onChange={(e) =>
+                        setGeneratedByKey((prev) => ({
+                          ...prev,
+                          [contentCacheKey]: e.target.value,
+                        }))
+                      }
+                      rows={11}
+                      className="w-full bg-slate-950/90 border border-slate-800 rounded-xl p-4 text-xs sm:text-sm text-slate-200 leading-relaxed focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* KPI Strip for Selected Report */}

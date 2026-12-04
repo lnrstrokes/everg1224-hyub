@@ -25,6 +25,7 @@ import { ReportsView } from './components/ReportsView';
 import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
 import { ToastContainer, ToastMessage } from './components/Toast';
+import { apiFetchJson } from './utils/apiFetch';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
   const csvRows = [
@@ -102,6 +103,7 @@ export default function App() {
   const [integrationStatus, setIntegrationStatus] = useState<IntegrationStatus>({
     gemini: false,
     youtube: false,
+    youtubePartner: false,
     tavily: false,
   });
 
@@ -127,6 +129,26 @@ export default function App() {
     localStorage.setItem('evergreen_saved_reports_v1', JSON.stringify(savedReports));
   }, [savedReports]);
 
+  const refreshIntegrationStatus = async () => {
+    try {
+      const { data } = await apiFetchJson('/api/status');
+      if (data && typeof data === 'object') {
+        setIntegrationStatus({
+          gemini: Boolean(data.gemini),
+          youtube: Boolean(data.youtube),
+          youtubePartner: Boolean(data.youtubePartner),
+          tavily: Boolean(data.tavily),
+          youtubeSource: data.youtubeSource,
+          youtubePartnerSource: data.youtubePartnerSource,
+          geminiSource: data.geminiSource,
+          tavilySource: data.tavilySource,
+        });
+      }
+    } catch {
+      // ignore offline
+    }
+  };
+
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
@@ -146,22 +168,10 @@ export default function App() {
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
 
-    fetch('/api/status')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data && typeof data === 'object') {
-          setIntegrationStatus({
-            gemini: Boolean(data.gemini),
-            youtube: Boolean(data.youtube),
-            tavily: Boolean(data.tavily),
-          });
-        }
-      })
-      .catch(() => {});
+    refreshIntegrationStatus();
 
-    fetch('/api/queue')
-      .then((res) => res.json())
-      .then((data) => {
+    apiFetchJson('/api/queue')
+      .then(({ data }) => {
         if (data && data.success) {
           if (data.queue) setApiQueue(data.queue);
           if (data.rateLimits) setRateLimits(data.rateLimits);
@@ -229,9 +239,8 @@ export default function App() {
     setLastWarning(undefined);
 
     try {
-      const res = await fetch('/api/youtube/search', {
+      const { res, data } = await apiFetchJson('/api/youtube/search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: params.query,
           regionCode: params.regionCode,
@@ -241,7 +250,6 @@ export default function App() {
           pageToken: params.pageToken || '',
         }),
       });
-      const data = await res.json();
 
       if (data.queue) setApiQueue(data.queue);
       if (data.rateLimits) setRateLimits(data.rateLimits);
@@ -345,12 +353,10 @@ export default function App() {
   // Enrich lead via Tavily / Grounded Search
   const handleEnrichLead = async (leadId: string, channelName: string, handle: string) => {
     try {
-      const res = await fetch('/api/enrich', {
+      const { data } = await apiFetchJson('/api/enrich', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channelId: leadId, channelName, handle }),
       });
-      const data = await res.json();
       if (data.queue) setApiQueue(data.queue);
       if (data.rateLimits) setRateLimits(data.rateLimits);
 
@@ -562,9 +568,8 @@ export default function App() {
 
     let markdown = '';
     try {
-      const res = await fetch('/api/reports/generate', {
+      const { data } = await apiFetchJson('/api/reports/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: category,
           reportTitle: title,
@@ -572,7 +577,6 @@ export default function App() {
           mentions: subMentions,
         }),
       });
-      const data = await res.json();
       if (data.success && data.reportMarkdown) {
         markdown = data.reportMarkdown;
       }
@@ -666,12 +670,10 @@ export default function App() {
 
   const handleAddQueueTask = async () => {
     try {
-      const res = await fetch('/api/queue/add', {
+      const { data } = await apiFetchJson('/api/queue/add', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ requestType: 'youtube_scrape', priority: 'high', query: lastQuery || 'AI tools' }),
       });
-      const data = await res.json();
       if (data.queue) setApiQueue(data.queue);
       showToast('Queued discovery task on server!');
     } catch {
@@ -681,12 +683,10 @@ export default function App() {
 
   const handleRetryQueueTask = async (id: string) => {
     try {
-      const res = await fetch('/api/queue/retry', {
+      const { data } = await apiFetchJson('/api/queue/retry', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id }),
       });
-      const data = await res.json();
       if (data.queue) setApiQueue(data.queue);
       showToast('Task marked pending for retry', 'info');
     } catch {
@@ -820,7 +820,9 @@ export default function App() {
         {currentTab === 'strategy' && (
           <StrategyView strategies={strategies} onActivateAndSearch={handleActivateStrategyAndSearch} />
         )}
-        {currentTab === 'ai' && <AiStudioView integrationStatus={integrationStatus} />}
+        {currentTab === 'ai' && (
+          <AiStudioView integrationStatus={integrationStatus} onOpenSettings={() => setCurrentTab('settings')} />
+        )}
         {currentTab === 'reports' && (
           <ReportsView
             leads={leads}
@@ -851,6 +853,7 @@ export default function App() {
                 showToast(`Shareable summary for "${rep.title}" copied to clipboard!`);
               });
             }}
+            onNotify={showToast}
           />
         )}
         {currentTab === 'outreach' && (
@@ -897,6 +900,8 @@ export default function App() {
               showToast('CPM valuation benchmarks updated!');
             }}
             integrationStatus={integrationStatus}
+            onRefreshStatus={refreshIntegrationStatus}
+            onNotify={showToast}
           />
         )}
       </main>

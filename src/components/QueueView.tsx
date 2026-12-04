@@ -97,7 +97,7 @@ export const QueueView: React.FC<QueueViewProps> = ({
         <div className="space-y-3">
           <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between gap-4">
             <div>
-              <div className="font-bold text-white text-sm">YouTube Data API v3 (YOUTUBE_API_KEY)</div>
+              <div className="font-bold text-white text-sm">YouTube Data API v3 — Primary (YOUTUBE_API_KEY)</div>
               <div className="text-xs text-slate-400 mt-0.5">
                 Quota limit: {rateLimits.youtube.max} units/day ({ytPercent}% used)
               </div>
@@ -109,7 +109,27 @@ export const QueueView: React.FC<QueueViewProps> = ({
                   : 'bg-amber-500/10 text-amber-300 border-amber-500/20'
               }`}
             >
-              {integrationStatus.youtube ? '✓ Active (Direct YouTube API)' : 'oEmbed Grounded Fallback'}
+              {integrationStatus.youtube ? `✓ Active (${integrationStatus.youtubeSource || 'Direct'})` : 'Not Set'}
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-950/50 border border-emerald-500/20 flex items-center justify-between gap-4">
+            <div>
+              <div className="font-bold text-emerald-300 text-sm">YouTube Data API v3 — Partner Failover (2nd Key)</div>
+              <div className="text-xs text-slate-400 mt-0.5">
+                Automatic failover pool when Primary key hits rate/quota limits
+              </div>
+            </div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                integrationStatus.youtubePartner
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
+              }`}
+            >
+              {integrationStatus.youtubePartner
+                ? `✓ Active (${integrationStatus.youtubePartnerSource || 'Partner Pool'})`
+                : 'Add in Settings'}
             </span>
           </div>
 

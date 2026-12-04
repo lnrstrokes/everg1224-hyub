@@ -124,5 +124,18 @@ export interface Quotas {
 export interface IntegrationStatus {
   gemini: boolean;
   youtube: boolean;
+  youtubePartner: boolean;
   tavily: boolean;
+  youtubeSource?: string;
+  youtubePartnerSource?: string;
+  geminiSource?: string;
+  tavilySource?: string;
+}
+
+export interface ApiCredentialsConfig {
+  youtubeKey: string;
+  youtubePartnerKey: string;
+  geminiKey: string;
+  tavilyKey: string;
+  preferPartnerYoutube: boolean;
 }
