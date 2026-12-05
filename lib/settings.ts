@@ -124,6 +124,9 @@ function kvConfig(): { url: string; token: string } | null {
   return { url: url.replace(/\/$/, ''), token };
 }
 
+/** Last transport-level failure talking to the KV store. Never holds a token. */
+let lastKvError = '';
+
 async function kvGet(): Promise<string | null> {
   const cfg = kvConfig();
   if (!cfg) return null;
@@ -131,10 +134,14 @@ async function kvGet(): Promise<string | null> {
     const res = await fetch(`${cfg.url}/get/${encodeURIComponent(KV_KEY)}`, {
       headers: { Authorization: `Bearer ${cfg.token}` },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      lastKvError = `GET /get returned HTTP ${res.status}`;
+      return null;
+    }
     const json: any = await res.json();
     return typeof json?.result === 'string' ? json.result : null;
-  } catch {
+  } catch (err: any) {
+    lastKvError = `GET /get failed: ${err?.message || 'network error'}`;
     return null;
   }
 }
@@ -148,8 +155,17 @@ async function kvSet(value: string): Promise<boolean> {
       headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'text/plain' },
       body: value,
     });
-    return res.ok;
-  } catch {
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      lastKvError = `POST /set returned HTTP ${res.status}${
+        body ? ` — ${body.slice(0, 160)}` : ''
+      }`;
+      return false;
+    }
+    lastKvError = '';
+    return true;
+  } catch (err: any) {
+    lastKvError = `POST /set failed: ${err?.message || 'network error'}`;
     return false;
   }
 }
@@ -175,18 +191,73 @@ function fileSet(value: string): boolean {
   }
 }
 
-/** Where the secrets actually live — surfaced in the UI so behaviour is never a mystery. */
+/** True only when this runtime can actually write the local fallback file. */
+function localFileWritable(): boolean {
+  try {
+    const dir = path.dirname(LOCAL_FILE);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch {
+    // Serverless filesystems (Vercel mounts the bundle read-only) land here.
+    return false;
+  }
+}
+
+/**
+ * Where the secrets actually live — surfaced in the UI so behaviour is never a
+ * mystery. A derived encryption key is NOT enough to claim local storage is
+ * usable: without a writable disk the save would be lost, which is exactly the
+ * "Storage: Encrypted file" + "could not persist" contradiction this fixes.
+ */
 export function storageBackend(): 'vercel-kv' | 'local-file' | 'unavailable' {
   if (kvConfig()) return 'vercel-kv';
-  if (deriveEncryptionKey()) return 'local-file';
+  if (localFileWritable()) return 'local-file';
   return 'unavailable';
+}
+
+/** Why a save cannot persist right now, and the concrete fix. */
+export function persistenceError(): string {
+  if (kvConfig()) {
+    return `The KV store rejected the write (${
+      lastKvError || 'no response'
+    }). Check KV_REST_API_TOKEN in the deployment environment.`;
+  }
+  return (
+    "No writable storage: this deployment's filesystem is read-only, so saved keys would be lost. " +
+    'Add a Redis store (Vercel -> Storage -> Upstash Redis) and set KV_REST_API_URL + KV_REST_API_TOKEN ' +
+    '(or UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN), then save again.'
+  );
+}
+
+export interface StorageDiagnostics {
+  backend: 'vercel-kv' | 'local-file' | 'unavailable';
+  kvConfigured: boolean;
+  /** Host of the configured KV endpoint — never the token. */
+  kvHost: string;
+  localFileWritable: boolean;
+  encrypted: boolean;
+  lastKvError: string;
+  fix: string;
+}
+
+/** Presence-only view of the storage wiring, safe to return to the browser. */
+export function storageDiagnostics(): StorageDiagnostics {
+  const cfg = kvConfig();
+  return {
+    backend: storageBackend(),
+    kvConfigured: Boolean(cfg),
+    kvHost: cfg ? cfg.url.replace(/^https?:\/\//, '') : '',
+    localFileWritable: localFileWritable(),
+    encrypted: Boolean(deriveEncryptionKey()),
+    lastKvError,
+    fix: persistenceError(),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
 /* Read / write                                                                */
 /* -------------------------------------------------------------------------- */
-
-let memoryCache: StoredSettings | null = null;
 
 function parseSettings(raw: string | null): StoredSettings {
   if (!raw) return { ...EMPTY };
@@ -208,17 +279,14 @@ function parseSettings(raw: string | null): StoredSettings {
 }
 
 export async function loadSettings(): Promise<StoredSettings> {
-  if (memoryCache) return memoryCache;
-
-  let blob = await kvGet();
-  if (!blob) blob = fileGet();
-  if (!blob) {
-    memoryCache = { ...EMPTY };
-    return memoryCache;
-  }
-  const plaintext = decrypt(blob);
-  memoryCache = parseSettings(plaintext);
-  return memoryCache;
+  // Always read the backend. A per-isolate cache made a save in one isolate
+  // invisible to the next one, which surfaced as "No YouTube API key" right
+  // after a successful save.
+  // A configured KV store is the single source of truth: falling back to a
+  // local file next to it would read back stale or divergent settings.
+  const blob = kvConfig() ? await kvGet() : fileGet();
+  if (!blob) return { ...EMPTY };
+  return parseSettings(decrypt(blob));
 }
 
 export async function saveSettings(
@@ -240,18 +308,23 @@ export async function saveSettings(
   const enc = encrypt(JSON.stringify(next));
   if (!enc.ok) return { ok: false, error: enc.error };
 
-  const storedInKv = await kvSet(enc.payload);
-  if (!storedInKv && !fileSet(enc.payload)) {
-    return { ok: false, error: 'Could not persist settings to any storage backend.' };
+  if (kvConfig()) {
+    // Never mirror a configured store into the local file: a rejected KV write
+    // must surface, not silently "succeed" somewhere the app never reads.
+    if (!(await kvSet(enc.payload))) return { ok: false, error: persistenceError() };
+  } else if (!localFileWritable() || !fileSet(enc.payload)) {
+    return { ok: false, error: persistenceError() };
   }
 
-  memoryCache = next;
   return { ok: true };
 }
 
-/** Test-only / admin helper: drop the in-process cache after a write from another isolate. */
+/**
+ * Kept for callers that used to drop the in-process cache. Settings are read
+ * from the backend on every request now, so there is nothing to invalidate.
+ */
 export function invalidateSettingsCache(): void {
-  memoryCache = null;
+  lastKvError = '';
 }
 
 /* -------------------------------------------------------------------------- */

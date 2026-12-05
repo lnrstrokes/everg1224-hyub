@@ -51,6 +51,17 @@ interface MaskedSettings {
   storage: 'vercel-kv' | 'local-file' | 'unavailable';
 }
 
+/** Presence-only storage wiring returned alongside the masked settings. */
+interface StorageDiagnostics {
+  backend: 'vercel-kv' | 'local-file' | 'unavailable';
+  kvConfigured: boolean;
+  kvHost: string;
+  localFileWritable: boolean;
+  encrypted: boolean;
+  lastKvError: string;
+  fix: string;
+}
+
 const MASK = '•••••';
 
 const EMPTY_FORM = {
@@ -87,6 +98,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
   const [masked, setMasked] = useState<MaskedSettings | null>(null);
+  const [storageDetail, setStorageDetail] = useState<StorageDiagnostics | null>(null);
   const [loadingSettings, setLoadingSettings] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
@@ -110,6 +122,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (res.ok && data?.success && data.settings) {
         const s: MaskedSettings = data.settings;
         setMasked(s);
+        if (data.storage) setStorageDetail(data.storage as StorageDiagnostics);
         // Populate the form with the MASKED values. The backend treats a mask
         // coming back as "unchanged", so an untouched field is never clobbered.
         setForm({
@@ -151,6 +164,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         return;
       }
       setMasked(data.settings);
+      if (data.storage) setStorageDetail(data.storage as StorageDiagnostics);
       setForm((f) => ({
         ...f,
         youtubeApiKey: data.settings.youtubeApiKey || '',
@@ -374,6 +388,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Storage warning: saving is impossible until a writable backend exists */}
+      {masked?.storage === 'unavailable' && (
+        <div className="bg-red-500/10 border border-red-500/30 text-red-300 rounded-2xl p-4 text-xs sm:text-sm leading-relaxed">
+          <p className="font-bold">Saved keys cannot be stored on this deployment</p>
+          <p className="mt-1">{storageDetail?.fix}</p>
+          {storageDetail?.lastKvError && (
+            <p className="mt-1 font-mono text-[11px] opacity-80">KV: {storageDetail.lastKvError}</p>
+          )}
+        </div>
+      )}
 
       {/* Credentials form */}
       <form onSubmit={handleSaveSettings} className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">

@@ -9,6 +9,7 @@ import {
   parseKeyLines,
   resolveSettings,
   saveSettings,
+  storageDiagnostics,
 } from '../lib/settings.js';
 import { KeyManager, httpError } from '../lib/key-manager.js';
 import { getSpreadsheetMeta, parseServiceAccount } from '../lib/google-sheets.js';
@@ -2857,7 +2858,9 @@ app.get('/api/proxy/thumbnail', async (req, res) => {
 app.get('/api/settings', requireAdminAuth, async (_req, res) => {
   try {
     const masked = await maskedSettings();
-    res.json({ success: true, settings: masked });
+    // Presence-only storage wiring (backend, whether KV is configured, the last
+    // KV transport error). No secret is ever included.
+    res.json({ success: true, settings: masked, storage: storageDiagnostics() });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Could not read settings.' });
   }
