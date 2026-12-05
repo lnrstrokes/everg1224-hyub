@@ -1,5 +1,6 @@
 import express, { Request, Response, NextFunction } from 'express';
 import dotenv from 'dotenv';
+import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 
 try {
@@ -10,6 +11,163 @@ try {
 
 const app = express();
 app.use(express.json({ limit: '6mb' }));
+
+// --- Server-Side Admin Authentication & Password Lock ---
+const ADMIN_SESSION_SECRET =
+  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 5;
+const AUTH_WINDOW_MS = 5 * 60 * 1000;
+
+let adminTokenEpoch = 1;
+const revokedTokenNonces = new Set<string>();
+const authFailureMap = new Map<string, { count: number; resetAt: number }>();
+
+interface StoredAdminCredential {
+  salt: string;
+  hash: string;
+  kind: 'claimed' | 'override';
+}
+
+let storedAdminCredential: StoredAdminCredential | null = null;
+
+function getClientIp(req: Request): string {
+  const fwd = readHeaderString(req, 'x-forwarded-for');
+  if (fwd) return fwd.split(',')[0].trim();
+  return String(req.ip || req.socket?.remoteAddress || 'unknown');
+}
+
+function checkAuthRateLimit(ip: string): { allowed: boolean; retryAfterSec?: number } {
+  const now = Date.now();
+  const entry = authFailureMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    return { allowed: true };
+  }
+  if (entry.count >= AUTH_MAX_ATTEMPTS) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+  }
+  return { allowed: true };
+}
+
+function recordAuthFailure(ip: string): void {
+  const now = Date.now();
+  const entry = authFailureMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    authFailureMap.set(ip, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearAuthFailures(ip: string): void {
+  authFailureMap.delete(ip);
+}
+
+function safeEqualText(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+function hashPasswordScrypt(password: string): { salt: string; hash: string } {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+
+function verifyPasswordScrypt(password: string, cred: { salt: string; hash: string }): boolean {
+  try {
+    const derived = crypto.scryptSync(password, cred.salt, 64);
+    const stored = Buffer.from(cred.hash, 'hex');
+    if (derived.length !== stored.length) return false;
+    return crypto.timingSafeEqual(derived, stored);
+  } catch {
+    return false;
+  }
+}
+
+function getEffectiveAuthConfig(): {
+  configured: boolean;
+  source: 'env' | 'claimed' | 'override' | 'unconfigured';
+  hasResetCode: boolean;
+} {
+  const envPw = (process.env.ADMIN_PASSWORD || '').trim();
+  const hasResetCode = Boolean((process.env.ADMIN_RESET_CODE || '').trim());
+
+  if (storedAdminCredential?.kind === 'override') {
+    return { configured: true, source: 'override', hasResetCode };
+  }
+  if (envPw) {
+    return { configured: true, source: 'env', hasResetCode };
+  }
+  if (storedAdminCredential) {
+    return { configured: true, source: 'claimed', hasResetCode };
+  }
+  return { configured: false, source: 'unconfigured', hasResetCode };
+}
+
+function verifyCurrentAdminPassword(candidate: string): boolean {
+  if (!candidate) return false;
+  const envPw = (process.env.ADMIN_PASSWORD || '').trim();
+
+  if (storedAdminCredential?.kind === 'override') {
+    return verifyPasswordScrypt(candidate, storedAdminCredential);
+  }
+  if (envPw) {
+    return safeEqualText(candidate, envPw);
+  }
+  if (storedAdminCredential) {
+    return verifyPasswordScrypt(candidate, storedAdminCredential);
+  }
+  return false;
+}
+
+function issueAdminBearerToken(): string {
+  const expMs = Date.now() + ADMIN_TOKEN_TTL_MS;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `v1.${expMs}.${adminTokenEpoch}.${nonce}`;
+  const sig = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminBearerToken(req: Request): { valid: boolean; nonce?: string } {
+  const authHeader = readHeaderString(req, 'authorization');
+  if (!authHeader.toLowerCase().startsWith('bearer ')) {
+    return { valid: false };
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split('.');
+  if (parts.length !== 5) return { valid: false };
+
+  const [version, expStr, epochStr, nonce, sigHex] = parts;
+  if (version !== 'v1' || !nonce || !sigHex) return { valid: false };
+
+  const expMs = Number(expStr);
+  const epoch = Number(epochStr);
+  if (!Number.isFinite(expMs) || !Number.isFinite(epoch)) return { valid: false };
+  if (Date.now() > expMs || epoch !== adminTokenEpoch) return { valid: false };
+  if (revokedTokenNonces.has(nonce)) return { valid: false };
+
+  const payload = `${version}.${expStr}.${epochStr}.${nonce}`;
+  const expectedSig = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(payload).digest('hex');
+  if (!safeEqualText(sigHex, expectedSig)) return { valid: false };
+
+  return { valid: true, nonce };
+}
+
+function requireAdminAuth(req: Request, res: Response, next: NextFunction): void {
+  const { valid } = verifyAdminBearerToken(req);
+  if (!valid) {
+    res.status(401).json({
+      success: false,
+      authRequired: true,
+      error: 'Admin unlock required. Please enter your Admin password.',
+    });
+    return;
+  }
+  next();
+}
+
 
 interface ResolvedKeys {
   youtubePrimary: string;
@@ -679,8 +837,213 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
 });
 
+// Admin Lock & Auth Routes
+app.get('/api/auth/status', (req, res) => {
+  const cfg = getEffectiveAuthConfig();
+  const { valid } = verifyAdminBearerToken(req);
+  res.json({
+    success: true,
+    configured: cfg.configured,
+    source: cfg.source,
+    hasResetCode: cfg.hasResetCode,
+    authenticated: valid,
+  });
+});
+
+app.post('/api/auth/setup', (req, res) => {
+  const envPw = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPw || storedAdminCredential) {
+    return res.status(403).json({
+      success: false,
+      error: 'Admin password is already configured. Unlock with the existing password or reset it.',
+    });
+  }
+
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password.length < 8) {
+    return res.status(400).json({
+      success: false,
+      error: 'Admin password must be at least 8 characters long.',
+    });
+  }
+
+  const hashed = hashPasswordScrypt(password);
+  storedAdminCredential = { ...hashed, kind: 'claimed' };
+  adminTokenEpoch += 1;
+  revokedTokenNonces.clear();
+  const token = issueAdminBearerToken();
+
+  return res.json({
+    success: true,
+    token,
+    configured: true,
+    source: 'claimed',
+  });
+});
+
+app.post('/api/auth/unlock', (req, res) => {
+  const ip = getClientIp(req);
+  const limit = checkAuthRateLimit(ip);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed unlock attempts. Try again in ${limit.retryAfterSec}s.`,
+    });
+  }
+
+  const cfg = getEffectiveAuthConfig();
+  if (!cfg.configured) {
+    return res.status(400).json({
+      success: false,
+      error: 'Admin password is not configured yet. Complete first-run setup.',
+    });
+  }
+
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || !verifyCurrentAdminPassword(password)) {
+    recordAuthFailure(ip);
+    return res.status(401).json({
+      success: false,
+      error: 'Incorrect Admin password.',
+    });
+  }
+
+  clearAuthFailures(ip);
+  const token = issueAdminBearerToken();
+  return res.json({
+    success: true,
+    token,
+    configured: true,
+    source: cfg.source,
+  });
+});
+
+app.post('/api/auth/lock', (req, res) => {
+  const { valid, nonce } = verifyAdminBearerToken(req);
+  if (valid && nonce) {
+    revokedTokenNonces.add(nonce);
+    if (revokedTokenNonces.size > 1000) {
+      revokedTokenNonces.clear();
+      adminTokenEpoch += 1;
+    }
+  }
+  return res.json({ success: true });
+});
+
+app.post('/api/auth/change-password', requireAdminAuth, (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (typeof currentPassword !== 'string' || !verifyCurrentAdminPassword(currentPassword)) {
+    return res.status(401).json({
+      success: false,
+      error: 'Current Admin password is incorrect.',
+    });
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 8) {
+    return res.status(400).json({
+      success: false,
+      error: 'New Admin password must be at least 8 characters long.',
+    });
+  }
+
+  const envPw = (process.env.ADMIN_PASSWORD || '').trim();
+  const hashed = hashPasswordScrypt(newPassword);
+  storedAdminCredential = { ...hashed, kind: envPw ? 'override' : 'claimed' };
+  adminTokenEpoch += 1;
+  revokedTokenNonces.clear();
+
+  const token = issueAdminBearerToken();
+  return res.json({
+    success: true,
+    token,
+    source: storedAdminCredential.kind,
+    envOverrideWarning: Boolean(envPw),
+  });
+});
+
+app.post('/api/auth/reset-password', (req, res) => {
+  const ip = getClientIp(req);
+  const limit = checkAuthRateLimit(ip);
+  if (!limit.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed attempts. Try again in ${limit.retryAfterSec}s.`,
+    });
+  }
+
+  const { currentPassword, recoveryCode, newPassword, mode } = req.body || {};
+  const session = verifyAdminBearerToken(req);
+  const envPw = (process.env.ADMIN_PASSWORD || '').trim();
+  const envResetCode = (process.env.ADMIN_RESET_CODE || '').trim();
+
+  let authorizedBy = '';
+  if (typeof recoveryCode === 'string' && recoveryCode.trim() && envResetCode) {
+    if (!safeEqualText(recoveryCode.trim(), envResetCode)) {
+      recordAuthFailure(ip);
+      return res.status(401).json({ success: false, error: 'Invalid recovery code.' });
+    }
+    authorizedBy = 'recovery_code';
+  } else if (session.valid) {
+    if (typeof currentPassword !== 'string' || !verifyCurrentAdminPassword(currentPassword)) {
+      recordAuthFailure(ip);
+      return res.status(401).json({
+        success: false,
+        error: 'Verify your current Admin password (or recovery code) to reset.',
+      });
+    }
+    authorizedBy = 'session_and_password';
+  } else {
+    return res.status(401).json({
+      success: false,
+      authRequired: true,
+      error: envResetCode
+        ? 'Provide a valid recovery code or unlock first to reset the Admin password.'
+        : 'Unlock first or update ADMIN_PASSWORD in your server Secrets to reset.',
+    });
+  }
+
+  clearAuthFailures(ip);
+
+  if (mode === 'clear_to_setup') {
+    if (envPw) {
+      return res.status(400).json({
+        success: false,
+        error: 'ADMIN_PASSWORD is set in server environment Secrets. Update it in Secrets or set a new runtime password directly.',
+      });
+    }
+    storedAdminCredential = null;
+    adminTokenEpoch += 1;
+    revokedTokenNonces.clear();
+    return res.json({
+      success: true,
+      resetToSetup: true,
+      authorizedBy,
+    });
+  }
+
+  if (typeof newPassword !== 'string' || newPassword.length < 8) {
+    return res.status(400).json({
+      success: false,
+      error: 'New Admin password must be at least 8 characters long.',
+    });
+  }
+
+  const hashed = hashPasswordScrypt(newPassword);
+  storedAdminCredential = { ...hashed, kind: envPw ? 'override' : 'claimed' };
+  adminTokenEpoch += 1;
+  revokedTokenNonces.clear();
+  const token = issueAdminBearerToken();
+
+  return res.json({
+    success: true,
+    token,
+    source: storedAdminCredential.kind,
+    envOverrideWarning: Boolean(envPw),
+    authorizedBy,
+  });
+});
+
 // Integration status route (booleans + source labels only, never exposes raw keys)
-app.get('/api/status', (req, res) => {
+app.get('/api/status', requireAdminAuth, (req, res) => {
   const keys = resolveKeys(req);
   res.json({
     gemini: Boolean(keys.geminiKey),
@@ -695,11 +1058,11 @@ app.get('/api/status', (req, res) => {
 });
 
 // Queue & Rate Limits routes
-app.get('/api/queue', (_req, res) => {
+app.get('/api/queue', requireAdminAuth, (_req, res) => {
   res.json({ success: true, queue: apiQueueItems, rateLimits });
 });
 
-app.post('/api/queue/add', (req, res) => {
+app.post('/api/queue/add', requireAdminAuth, (req, res) => {
   const { requestType, priority, query } = req.body || {};
   const validTypes = ['youtube_scrape', 'tavily_enrich', 'gemini_query'];
   const type = validTypes.includes(requestType) ? requestType : 'youtube_scrape';
@@ -709,7 +1072,7 @@ app.post('/api/queue/add', (req, res) => {
   res.json({ success: true, item: task, queue: apiQueueItems, rateLimits });
 });
 
-app.post('/api/queue/retry', (req, res) => {
+app.post('/api/queue/retry', requireAdminAuth, (req, res) => {
   const { id } = req.body || {};
   const idx = apiQueueItems.findIndex((t) => t.id === id);
   if (idx === -1) {
@@ -721,7 +1084,7 @@ app.post('/api/queue/retry', (req, res) => {
 });
 
 // Factual YouTube Fresh Search Route (Primary + Partner Key Failover, 25-100 videos, dateWindow, pagination)
-app.post('/api/youtube/search', async (req, res) => {
+app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
   const {
     query,
     maxResults = 50,
@@ -1268,7 +1631,7 @@ app.post('/api/youtube/search', async (req, res) => {
 });
 
 // Generate tailored Cold Outreach Comment Section Draft
-app.post('/api/ai/comment-draft', async (req, res) => {
+app.post('/api/ai/comment-draft', requireAdminAuth, async (req, res) => {
   const { channelName, videoTitle, detectedBrand, snippet, offerContext = 'sponsor partnership', hasAds = true } = req.body || {};
   if (!channelName || !videoTitle) {
     return res.status(400).json({ error: 'channelName and videoTitle are required.' });
@@ -1314,7 +1677,7 @@ Rules:
 });
 
 // Brand Pitch Generator (Intel Engine v3 — Zero Financial Claims + Cross-Niche Arbitrage)
-app.post('/api/ai/brand-pitch', async (req, res) => {
+app.post('/api/ai/brand-pitch', requireAdminAuth, async (req, res) => {
   const {
     targetBrand = 'Growth Partner',
     category = 'All Categories',
@@ -1395,7 +1758,7 @@ Mandatory Rules:
 });
 
 // Unique Article & Social Media Outreach Generator from Selected Report (Intel Engine v3)
-app.post('/api/reports/repurpose', async (req, res) => {
+app.post('/api/reports/repurpose', requireAdminAuth, async (req, res) => {
   const {
     reportTitle = 'YouTube Commercial Activity Intelligence Report',
     category = 'Creator Economy',
@@ -1548,7 +1911,7 @@ INTEL ENGINE v3 RULES (ZERO TOLERANCE):
 });
 
 // Gemini AI Query Route (Grounded with Google Search)
-app.post('/api/ai/query', async (req, res) => {
+app.post('/api/ai/query', requireAdminAuth, async (req, res) => {
   const { prompt, model: requestedModel } = req.body || {};
   if (typeof prompt !== 'string' || !prompt.trim()) {
     return res.status(400).json({ error: 'Prompt is required.' });
@@ -1601,7 +1964,7 @@ app.post('/api/ai/query', async (req, res) => {
 });
 
 // Factual OSINT Email Enrichment Route
-app.post('/api/enrich', async (req, res) => {
+app.post('/api/enrich', requireAdminAuth, async (req, res) => {
   const { channelId, channelName, handle } = req.body || {};
   if (!channelName) {
     return res.status(400).json({ error: 'channelName is required.' });
@@ -1705,7 +2068,7 @@ app.post('/api/enrich', async (req, res) => {
 });
 
 // Live Fresh Report Synthesis (Intel Engine v3 — 7-Section Structure & Precision Audit)
-app.post('/api/reports/generate', async (req, res) => {
+app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
   const { query, reportTitle, leads = [], mentions = [], capturedAtUtc } = req.body || {};
   if (!Array.isArray(leads) || leads.length === 0) {
     return res.status(400).json({ error: 'Select or search at least 1 channel/video to build a factual report.' });

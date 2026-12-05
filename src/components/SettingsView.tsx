@@ -1,9 +1,12 @@
 import React, { useState } from 'react';
-import { ApiCredentialsConfig, CpmSettings, IntegrationStatus } from '../types';
+import { AdminAuthStatus, ApiCredentialsConfig, CpmSettings, IntegrationStatus } from '../types';
 import {
   DEFAULT_API_CREDENTIALS,
+  apiFetchJson,
+  clearAdminAuthToken,
   loadStoredCredentials,
   saveStoredCredentials,
+  setAdminAuthToken,
 } from '../utils/apiFetch';
 import {
   Settings,
@@ -16,6 +19,8 @@ import {
   EyeOff,
   RefreshCw,
   Trash2,
+  Lock,
+  RotateCcw,
 } from 'lucide-react';
 
 interface SettingsViewProps {
@@ -24,6 +29,10 @@ interface SettingsViewProps {
   integrationStatus: IntegrationStatus;
   onRefreshStatus: () => Promise<void>;
   onNotify: (msg: string, type?: 'good' | 'bad' | 'info') => void;
+  authStatus?: AdminAuthStatus | null;
+  onAuthTokenUpdated?: (token: string, nextStatus: Partial<AdminAuthStatus>) => void;
+  onLockApp?: () => void;
+  onResetToSetup?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -32,6 +41,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   integrationStatus,
   onRefreshStatus,
   onNotify,
+  authStatus,
+  onAuthTokenUpdated,
+  onLockApp,
+  onResetToSetup,
 }) => {
   const [tier1Min, setTier1Min] = useState(cpmSettings.tier1Min);
   const [tier1Max, setTier1Max] = useState(cpmSettings.tier1Max);
@@ -43,6 +56,105 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [creds, setCreds] = useState<ApiCredentialsConfig>(() => loadStoredCredentials());
   const [showSecrets, setShowSecrets] = useState(false);
   const [verifying, setVerifying] = useState(false);
+
+  // Admin Password Change / Reset state
+  const [currentAdminPw, setCurrentAdminPw] = useState('');
+  const [newAdminPw, setNewAdminPw] = useState('');
+  const [confirmNewAdminPw, setConfirmNewAdminPw] = useState('');
+  const [showAdminPasswords, setShowAdminPasswords] = useState(false);
+  const [changingPw, setChangingPw] = useState(false);
+
+  const [resetCurrentPw, setResetCurrentPw] = useState('');
+  const [confirmClearReset, setConfirmClearReset] = useState(false);
+  const [resettingPw, setResettingPw] = useState(false);
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentAdminPw) {
+      onNotify('Enter your current Admin password.', 'bad');
+      return;
+    }
+    if (newAdminPw.length < 8) {
+      onNotify('New Admin password must be at least 8 characters long.', 'bad');
+      return;
+    }
+    if (newAdminPw !== confirmNewAdminPw) {
+      onNotify('New password confirmation does not match.', 'bad');
+      return;
+    }
+
+    setChangingPw(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: currentAdminPw,
+          newPassword: newAdminPw,
+        }),
+      });
+
+      if (!res.ok || !data?.success || !data?.token) {
+        onNotify(data?.error || 'Could not update Admin password.', 'bad');
+        return;
+      }
+
+      setAdminAuthToken(data.token);
+      if (onAuthTokenUpdated) {
+        onAuthTokenUpdated(data.token, {
+          configured: true,
+          source: data.source || 'claimed',
+          authenticated: true,
+        });
+      }
+      setCurrentAdminPw('');
+      setNewAdminPw('');
+      setConfirmNewAdminPw('');
+      onNotify(
+        data.envOverrideWarning
+          ? 'Admin password updated for this active server session. Update ADMIN_PASSWORD in Secrets to persist across restarts.'
+          : 'Admin password updated cleanly!',
+        'good'
+      );
+    } catch {
+      onNotify('Failed to reach server while updating password.', 'bad');
+    } finally {
+      setChangingPw(false);
+    }
+  };
+
+  const handleResetToSetupClick = async () => {
+    if (!resetCurrentPw) {
+      onNotify('Enter your current Admin password to confirm reset.', 'bad');
+      return;
+    }
+    setResettingPw(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: resetCurrentPw,
+          mode: 'clear_to_setup',
+        }),
+      });
+
+      if (!res.ok || !data?.success) {
+        onNotify(data?.error || 'Could not reset Admin password.', 'bad');
+        return;
+      }
+
+      setResetCurrentPw('');
+      setConfirmClearReset(false);
+      clearAdminAuthToken();
+      onNotify('Admin password cleared. Returning to first-run setup...', 'info');
+      if (onResetToSetup) {
+        onResetToSetup();
+      }
+    } catch {
+      onNotify('Failed to reach server while resetting password.', 'bad');
+    } finally {
+      setResettingPw(false);
+    }
+  };
 
   const handleSaveCpmClick = () => {
     onSaveCpm({
@@ -84,11 +196,157 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div>
           <div className="flex items-center gap-2">
             <Settings className="w-5 h-5 text-slate-300" />
-            <h2 className="text-lg sm:text-xl font-bold text-white">Engine Settings, API Keys &amp; CPM Benchmarks</h2>
+            <h2 className="text-lg sm:text-xl font-bold text-white">Engine Settings, Admin Lock &amp; CPM Benchmarks</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Add or edit your YouTube API key, Partner YouTube API key (2nd quota pool), Gemini, and Tavily credentials, or configure regional CPM rates.
+            Manage your PWA Admin password, API key failover pool (YouTube, Partner YouTube, Gemini, Tavily), and regional CPM rates.
           </p>
+        </div>
+        {onLockApp && (
+          <button
+            type="button"
+            onClick={onLockApp}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-semibold transition-all shrink-0"
+          >
+            <Lock className="w-3.5 h-3.5 text-blue-400" />
+            <span>Lock PWA Now</span>
+          </button>
+        )}
+      </div>
+
+      {/* Admin Password & Security Gate */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Lock className="w-5 h-5 text-blue-400" />
+              <h3 className="text-base font-bold text-white">Admin Password &amp; PWA Lock Security</h3>
+              <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                {authStatus?.source === 'env'
+                  ? 'Server Environment Secret'
+                  : authStatus?.source === 'override'
+                  ? 'Runtime Override Active'
+                  : 'Server Scrypt Claimed'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Session tokens stay strictly in memory and expire on lock or page refresh. Change or reset your Admin password below.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAdminPasswords(!showAdminPasswords)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 hover:text-white shrink-0"
+          >
+            {showAdminPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            <span>{showAdminPasswords ? 'Hide Passwords' : 'Show Passwords'}</span>
+          </button>
+        </div>
+
+        <form onSubmit={handleChangeAdminPassword} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-300 block">Current Admin Password</label>
+            <input
+              type={showAdminPasswords ? 'text' : 'password'}
+              value={currentAdminPw}
+              onChange={(e) => setCurrentAdminPw(e.target.value)}
+              placeholder="Current password"
+              autoComplete="current-password"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-300 block">New Admin Password</label>
+            <input
+              type={showAdminPasswords ? 'text' : 'password'}
+              value={newAdminPw}
+              onChange={(e) => setNewAdminPw(e.target.value)}
+              placeholder="Min 8 characters"
+              autoComplete="new-password"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-300 block">Confirm New Password</label>
+            <input
+              type={showAdminPasswords ? 'text' : 'password'}
+              value={confirmNewAdminPw}
+              onChange={(e) => setConfirmNewAdminPw(e.target.value)}
+              placeholder="Repeat new password"
+              autoComplete="new-password"
+              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={changingPw}
+            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{changingPw ? 'Updating...' : 'Change Password'}</span>
+          </button>
+        </form>
+
+        {/* Reset to First-Run Setup or Secret Notice */}
+        <div className="pt-3 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {authStatus?.source === 'env' || authStatus?.source === 'override' ? (
+            <p className="text-xs text-slate-400">
+              Your lock is backed by the <code className="text-slate-300">ADMIN_PASSWORD</code> environment Secret. Changing it above overrides the running instance immediately; update Secrets to persist across restarts.
+            </p>
+          ) : !confirmClearReset ? (
+            <>
+              <p className="text-xs text-slate-400">
+                Need to wipe the claimed Admin password and re-run initial setup?
+              </p>
+              <button
+                type="button"
+                onClick={() => setConfirmClearReset(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-all shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Reset Admin Password</span>
+              </button>
+            </>
+          ) : (
+            <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
+              <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <span className="text-xs font-semibold text-amber-200">
+                  Confirm current password to clear lock &amp; re-enter setup:
+                </span>
+                <input
+                  type={showAdminPasswords ? 'text' : 'password'}
+                  value={resetCurrentPw}
+                  onChange={(e) => setResetCurrentPw(e.target.value)}
+                  placeholder="Current Admin password"
+                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClearReset(false);
+                    setResetCurrentPw('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={resettingPw}
+                  onClick={handleResetToSetupClick}
+                  className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {resettingPw ? 'Resetting...' : 'Confirm Reset'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

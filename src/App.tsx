@@ -10,6 +10,7 @@ import {
   ApiQueueItem,
   DateWindow,
   SavedReport,
+  AdminAuthStatus,
 } from './types';
 import { defaultStrategyPacks } from './data/mockData';
 import { Header } from './components/Header';
@@ -24,8 +25,14 @@ import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
 import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
+import { AdminLockScreen } from './components/AdminLockScreen';
 import { ToastContainer, ToastMessage } from './components/Toast';
-import { apiFetchJson } from './utils/apiFetch';
+import {
+  apiFetchJson,
+  clearAdminAuthToken,
+  setAdminAuthToken,
+  setOnAuthRequiredHandler,
+} from './utils/apiFetch';
 import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
 
@@ -120,6 +127,32 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
 
+  // Admin Lock state (Bearer token kept strictly in JS memory, never persisted in storage)
+  const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState<boolean>(true);
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(false);
+
+  const fetchAuthStatus = async () => {
+    setCheckingAuth(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/auth/status');
+      if (res.ok && data) {
+        const next: AdminAuthStatus = {
+          configured: Boolean(data.configured),
+          source: data.source || 'unconfigured',
+          hasResetCode: Boolean(data.hasResetCode),
+          authenticated: Boolean(data.authenticated),
+        };
+        setAuthStatus(next);
+        setIsUnlocked(Boolean(data.authenticated));
+      }
+    } catch {
+      // Keep locked if status check fails
+    } finally {
+      setCheckingAuth(false);
+    }
+  };
+
   useEffect(() => {
     localStorage.setItem('evergreen_live_leads_v2', JSON.stringify(leads));
   }, [leads]);
@@ -134,8 +167,8 @@ export default function App() {
 
   const refreshIntegrationStatus = async () => {
     try {
-      const { data } = await apiFetchJson('/api/status');
-      if (data && typeof data === 'object') {
+      const { res, data } = await apiFetchJson('/api/status');
+      if (res.ok && data && typeof data === 'object') {
         setIntegrationStatus({
           gemini: Boolean(data.gemini),
           youtube: Boolean(data.youtube),
@@ -152,7 +185,24 @@ export default function App() {
     }
   };
 
+  const refreshProtectedData = () => {
+    refreshIntegrationStatus();
+    apiFetchJson('/api/queue')
+      .then(({ res, data }) => {
+        if (res.ok && data && data.success) {
+          if (data.queue) setApiQueue(data.queue);
+          if (data.rateLimits) setRateLimits(data.rateLimits);
+        }
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
+    setOnAuthRequiredHandler(() => {
+      setIsUnlocked(false);
+      setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    });
+
     const handleOnline = () => {
       setIsOnline(true);
       showToast('Reconnected to live intelligence engine', 'good');
@@ -171,23 +221,46 @@ export default function App() {
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
 
-    refreshIntegrationStatus();
-
-    apiFetchJson('/api/queue')
-      .then(({ data }) => {
-        if (data && data.success) {
-          if (data.queue) setApiQueue(data.queue);
-          if (data.rateLimits) setRateLimits(data.rateLimits);
-        }
-      })
-      .catch(() => {});
+    fetchAuthStatus();
 
     return () => {
+      setOnAuthRequiredHandler(null);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     };
   }, []);
+
+  const handleUnlockSuccess = (token: string, nextStatus: Partial<AdminAuthStatus>) => {
+    setAdminAuthToken(token);
+    setAuthStatus((prev) => ({
+      configured: nextStatus.configured ?? prev?.configured ?? true,
+      source: nextStatus.source ?? prev?.source ?? 'env',
+      hasResetCode: nextStatus.hasResetCode ?? prev?.hasResetCode ?? false,
+      authenticated: true,
+    }));
+    setIsUnlocked(true);
+    refreshProtectedData();
+    showToast('Evergreen Intel Engine unlocked!', 'good');
+  };
+
+  const handleLockApp = async () => {
+    try {
+      await apiFetchJson('/api/auth/lock', { method: 'POST' });
+    } catch {
+      // always clear locally even if offline
+    }
+    clearAdminAuthToken();
+    setIsUnlocked(false);
+    setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+    showToast('PWA locked.', 'info');
+  };
+
+  const handleResetToSetup = () => {
+    clearAdminAuthToken();
+    setIsUnlocked(false);
+    fetchAuthStatus();
+  };
 
   const showToast = (message: string, type: 'good' | 'bad' | 'info' = 'good') => {
     const id = Math.random().toString(36).substring(2, 9);
@@ -902,6 +975,20 @@ export default function App() {
     if (stage === 4) setCurrentTab('reports');
   };
 
+  if (!isUnlocked) {
+    return (
+      <>
+        <AdminLockScreen
+          authStatus={authStatus}
+          checkingAuth={checkingAuth}
+          onUnlockSuccess={handleUnlockSuccess}
+          onRefreshAuthStatus={fetchAuthStatus}
+        />
+        <ToastContainer toasts={toasts} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
       <Header
@@ -911,6 +998,7 @@ export default function App() {
         outreachCount={outreachQueue.length}
         onInstallClick={handleInstallClick}
         canInstall={Boolean(deferredPrompt)}
+        onLockApp={handleLockApp}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6">
@@ -1102,6 +1190,18 @@ export default function App() {
             integrationStatus={integrationStatus}
             onRefreshStatus={refreshIntegrationStatus}
             onNotify={showToast}
+            authStatus={authStatus}
+            onAuthTokenUpdated={(token, nextStatus) => {
+              setAdminAuthToken(token);
+              setAuthStatus((prev) => ({
+                configured: nextStatus.configured ?? prev?.configured ?? true,
+                source: nextStatus.source ?? prev?.source ?? 'claimed',
+                hasResetCode: nextStatus.hasResetCode ?? prev?.hasResetCode ?? false,
+                authenticated: true,
+              }));
+            }}
+            onLockApp={handleLockApp}
+            onResetToSetup={handleResetToSetup}
           />
         )}
       </main>

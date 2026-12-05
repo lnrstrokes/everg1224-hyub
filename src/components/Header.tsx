@@ -11,7 +11,8 @@ import {
   FileText, 
   Send,
   Settings,
-  Download
+  Download,
+  Lock
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -21,6 +22,7 @@ interface HeaderProps {
   outreachCount: number;
   onInstallClick: () => void;
   canInstall: boolean;
+  onLockApp?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -29,7 +31,8 @@ export const Header: React.FC<HeaderProps> = ({
   isOnline,
   outreachCount,
   onInstallClick,
-  canInstall
+  canInstall,
+  onLockApp
 }) => {
   const navItems: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -65,7 +68,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           {/* Right Actions */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {/* Connection Status Dot */}
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/80 border border-slate-800 text-xs text-slate-300">
               <span 
@@ -74,6 +77,18 @@ export const Header: React.FC<HeaderProps> = ({
               />
               <span className="hidden md:inline">{isOnline ? 'Live Engine' : 'Offline Mode'}</span>
             </div>
+
+            {onLockApp && (
+              <button
+                type="button"
+                onClick={onLockApp}
+                title="Lock Evergreen Intel Engine"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/80 text-xs font-semibold transition-all"
+              >
+                <Lock className="w-3.5 h-3.5 text-blue-400" />
+                <span className="hidden sm:inline">Lock</span>
+              </button>
+            )}
 
             {/* PWA Install Button */}
             {canInstall && (

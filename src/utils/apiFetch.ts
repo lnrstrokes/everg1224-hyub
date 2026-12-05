@@ -2,6 +2,26 @@ import { ApiCredentialsConfig } from '../types';
 
 const CREDENTIALS_STORAGE_KEY = 'evergreen_api_credentials_v1';
 
+// Strictly in-memory Admin session token (never persisted to localStorage or sessionStorage)
+let adminAuthToken = '';
+let onAuthRequiredHandler: (() => void) | null = null;
+
+export function setAdminAuthToken(token: string): void {
+  adminAuthToken = typeof token === 'string' ? token.trim() : '';
+}
+
+export function clearAdminAuthToken(): void {
+  adminAuthToken = '';
+}
+
+export function getAdminAuthToken(): string {
+  return adminAuthToken;
+}
+
+export function setOnAuthRequiredHandler(handler: (() => void) | null): void {
+  onAuthRequiredHandler = handler;
+}
+
 export const DEFAULT_API_CREDENTIALS: ApiCredentialsConfig = {
   youtubeKey: '',
   youtubePartnerKey: '',
@@ -53,6 +73,9 @@ export async function apiFetchJson<T = any>(url: string, init: RequestInit = {})
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');
   }
+  if (adminAuthToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${adminAuthToken}`);
+  }
   if (creds.youtubeKey.trim()) headers.set('x-youtube-key', creds.youtubeKey.trim());
   if (creds.youtubePartnerKey.trim()) headers.set('x-youtube-partner-key', creds.youtubePartnerKey.trim());
   if (creds.geminiKey.trim()) headers.set('x-gemini-key', creds.geminiKey.trim());
@@ -61,5 +84,14 @@ export async function apiFetchJson<T = any>(url: string, init: RequestInit = {})
 
   const res = await fetch(url, { ...init, headers });
   const data = await safeParseResponseJson<T>(res);
+
+  if (res.status === 401 && (data as any)?.authRequired) {
+    clearAdminAuthToken();
+    if (onAuthRequiredHandler) {
+      onAuthRequiredHandler();
+    }
+  }
+
   return { res, data };
 }
+

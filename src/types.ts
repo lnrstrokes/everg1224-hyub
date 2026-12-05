@@ -139,3 +139,11 @@ export interface ApiCredentialsConfig {
   tavilyKey: string;
   preferPartnerYoutube: boolean;
 }
+
+export interface AdminAuthStatus {
+  configured: boolean;
+  source: 'env' | 'claimed' | 'override' | 'unconfigured';
+  hasResetCode: boolean;
+  authenticated: boolean;
+}
+
