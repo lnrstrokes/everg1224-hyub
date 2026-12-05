@@ -59,48 +59,108 @@ type RepurposeFormat = 'article' | 'linkedin' | 'x_thread' | 'social_outreach';
 // Safe lightweight Markdown renderer without dangerouslySetInnerHTML
 function renderSafeMarkdown(md: string) {
   const lines = md.split(/\r?\n/);
-  return (
-    <div className="space-y-2.5 text-sm text-slate-200 leading-relaxed">
-      {lines.map((line, i) => {
-        const trimmed = line.trim();
-        if (!trimmed) return <div key={i} className="h-1" />;
-        if (trimmed.startsWith('### ')) {
-          return (
-            <h4 key={i} className="text-sm font-bold text-cyan-300 pt-2">
-              {trimmed.slice(4)}
-            </h4>
-          );
-        }
-        if (trimmed.startsWith('## ')) {
-          return (
-            <h3 key={i} className="text-base font-bold text-blue-300 pt-3 border-b border-slate-800/70 pb-1">
-              {trimmed.slice(3)}
-            </h3>
-          );
-        }
-        if (trimmed.startsWith('# ')) {
-          return (
-            <h2 key={i} className="text-lg font-black text-white pt-1">
-              {trimmed.slice(2)}
-            </h2>
-          );
-        }
-        if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-          return (
-            <div key={i} className="flex items-start gap-2 pl-2">
-              <span className="text-blue-400 font-bold mt-0.5">•</span>
-              <span className="break-words">{trimmed.slice(2)}</span>
-            </div>
-          );
-        }
-        return (
-          <p key={i} className="break-words">
-            {trimmed}
-          </p>
-        );
-      })}
-    </div>
-  );
+  const blocks: React.ReactNode[] = [];
+
+  const splitRow = (row: string) =>
+    row
+      .trim()
+      .replace(/^\|/, '')
+      .replace(/\|$/, '')
+      .split('|')
+      .map((c) => c.trim());
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Markdown table: a header row followed by a |---|---| separator row.
+    if (
+      trimmed.startsWith('|') &&
+      i + 1 < lines.length &&
+      /^\|?[\s:-]*-[\s|:-]*$/.test(lines[i + 1].trim())
+    ) {
+      const header = splitRow(trimmed);
+      const bodyRows: string[][] = [];
+      let j = i + 2;
+      while (j < lines.length && lines[j].trim().startsWith('|')) {
+        bodyRows.push(splitRow(lines[j]));
+        j += 1;
+      }
+      blocks.push(
+        <div key={`tbl-${i}`} className="overflow-x-auto my-2 rounded-lg border border-slate-800">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-950/60 text-[10px] uppercase tracking-wider text-slate-400">
+                {header.map((h, hi) => (
+                  <th key={hi} className="py-2 px-2.5 font-semibold whitespace-nowrap">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {bodyRows.map((row, ri) => (
+                <tr key={ri} className="hover:bg-slate-800/30">
+                  {row.map((cell, ci) => (
+                    <td key={ci} className="py-1.5 px-2.5 text-slate-300 whitespace-nowrap">
+                      {cell}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      i = j - 1;
+      continue;
+    }
+
+    if (!trimmed) {
+      blocks.push(<div key={i} className="h-1" />);
+      continue;
+    }
+    if (trimmed.startsWith('### ')) {
+      blocks.push(
+        <h4 key={i} className="text-sm font-bold text-cyan-300 pt-2">
+          {trimmed.slice(4)}
+        </h4>
+      );
+      continue;
+    }
+    if (trimmed.startsWith('## ')) {
+      blocks.push(
+        <h3 key={i} className="text-base font-bold text-blue-300 pt-3 border-b border-slate-800/70 pb-1">
+          {trimmed.slice(3)}
+        </h3>
+      );
+      continue;
+    }
+    if (trimmed.startsWith('# ')) {
+      blocks.push(
+        <h2 key={i} className="text-lg font-black text-white pt-1">
+          {trimmed.slice(2)}
+        </h2>
+      );
+      continue;
+    }
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      blocks.push(
+        <div key={i} className="flex items-start gap-2 pl-2">
+          <span className="text-blue-400 font-bold mt-0.5">•</span>
+          <span className="break-words">{trimmed.slice(2)}</span>
+        </div>
+      );
+      continue;
+    }
+    blocks.push(
+      <p key={i} className="break-words">
+        {trimmed}
+      </p>
+    );
+  }
+
+  return <div className="space-y-2.5 text-sm text-slate-200 leading-relaxed">{blocks}</div>;
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({

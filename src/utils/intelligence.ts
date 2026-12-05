@@ -599,6 +599,72 @@ export function calculateVelocityRatio(lead: Lead): VelocityClassification {
   };
 }
 
+// --- Last-three-uploads consistency (advisory signal, never a filter) -------
+// Mirrors the server rule so the UI can explain a score without a round trip:
+// a video "carries" the channel when it reaches >= 25% of the channel's MEAN
+// views across the sampled uploads, and a single video holding > 70% of the
+// sampled views is single-video dependent regardless of the count.
+
+export const LAST_THREE_THRESHOLD_RATIO = 0.25;
+export const LAST_THREE_TOP_SHARE_CEILING_PCT = 70;
+
+export interface LastThreeBadge {
+  label: string;
+  badgeClass: string;
+  /** Short, audit-friendly explanation shown on hover / in the detail row. */
+  detail: string;
+  /** True when the sample is too small or stats are hidden — no judgement made. */
+  isInsufficient: boolean;
+}
+
+export function describeLastThree(lead: Lead): LastThreeBadge | null {
+  const lt = lead.lastThree;
+  if (!lt) return null;
+
+  if (lt.consistency === 'insufficient_data' || lt.status !== 'ok') {
+    return {
+      label: 'Insufficient data',
+      badgeClass: 'bg-slate-800 text-slate-300 border-slate-700',
+      detail:
+        lt.reason ||
+        lt.consistencyNote ||
+        'Fewer than three public uploads or hidden statistics — consistency not assessed, and the channel is not penalised for it.',
+      isInsufficient: true,
+    };
+  }
+
+  if (lt.consistency === 'consistent') {
+    return {
+      label: 'Consistent',
+      badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      detail: lt.consistencyNote,
+      isInsufficient: false,
+    };
+  }
+
+  if (lt.consistency === 'mixed') {
+    return {
+      label: 'Mixed',
+      badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+      detail: lt.consistencyNote,
+      isInsufficient: false,
+    };
+  }
+
+  return {
+    label: 'Single-video dependent',
+    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    detail: lt.consistencyNote,
+    isInsufficient: false,
+  };
+}
+
+/** Formats a possibly-missing metric. Never renders a silent zero. */
+export function formatMetric(value: number | null | undefined, suffix = ''): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return 'n/a';
+  return `${value.toLocaleString()}${suffix}`;
+}
+
 export function clusterMentionsByBrand(mentions: Mention[]): BrandCluster[] {
   const paidMentions = mentions.filter((m) =>
     isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)

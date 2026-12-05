@@ -221,6 +221,12 @@ export default function App() {
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
 
+    // A new service worker finished installing: offer a one-click refresh.
+    const handleSwUpdate = () => {
+      showToast('A new version is available — reload to update.', 'info');
+    };
+    window.addEventListener('pwa:update-available', handleSwUpdate);
+
     fetchAuthStatus();
 
     return () => {
@@ -228,6 +234,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('pwa:update-available', handleSwUpdate);
     };
   }, []);
 
@@ -278,9 +285,31 @@ export default function App() {
         showToast('Evergreen Intel Engine PWA installed successfully!');
       }
       setDeferredPrompt(null);
-    } else {
-      showToast('To install, use your browser menu and select "Add to Home Screen" or "Install App".', 'info');
+      return;
     }
+
+    // iOS Safari never fires beforeinstallprompt — it has no programmatic install.
+    // Detect it and give the exact manual steps instead of a dead button.
+    const ua = navigator.userAgent || '';
+    const isIos = /iPad|iPhone|iPod/.test(ua) || (ua.includes('Macintosh') && 'ontouchend' in document);
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (navigator as any).standalone === true;
+
+    if (isStandalone) {
+      showToast('Already running as an installed app.', 'info');
+      return;
+    }
+
+    if (isIos) {
+      showToast(
+        'On iPhone/iPad: tap the Share button, then "Add to Home Screen" to install.',
+        'info'
+      );
+      return;
+    }
+
+    showToast('To install, use your browser menu and select "Add to Home Screen" or "Install App".', 'info');
   };
 
   const computeSuggestedRate = (lead: Lead) => {
@@ -621,20 +650,46 @@ export default function App() {
       'Linked Video URL',
       'Fit Score',
       'Evergreen Score',
+      'Last 3 Uploads — Consistency',
+      'Last 3 Uploads — Videos Above Threshold',
+      'Last 3 Uploads — Threshold Views',
+      'Last 3 Uploads — Top Video Share %',
+      'Last 3 Uploads — Score Adjustment',
+      'Last 3 Uploads — Status',
+      'Last 3 Uploads — Note',
+      'Last 3 Uploads — Video 1 (views)',
+      'Last 3 Uploads — Video 2 (views)',
+      'Last 3 Uploads — Video 3 (views)',
+      'Last 3 Uploads — Source',
     ];
-    const rows = targetLeads.map((l) => [
-      l.channelName,
-      l.handle,
-      l.niche,
-      l.subscribers,
-      l.dailyViews,
-      l.email || 'None',
-      l.hasAdsOrMonetization ? 'Monetized Channel' : 'Clean Video (Text-Only Scan)',
-      l.topVideoTitle || '',
-      l.topVideoUrl || '',
-      l.score,
-      l.evergreenScore || 0,
-    ]);
+    const rows = targetLeads.map((l) => {
+      const lt = l.lastThree;
+      const v = lt?.videos || [];
+      return [
+        l.channelName,
+        l.handle,
+        l.niche,
+        l.subscribers,
+        l.dailyViews,
+        l.email || 'None',
+        l.hasAdsOrMonetization ? 'Monetized Channel' : 'Clean Video (Text-Only Scan)',
+        l.topVideoTitle || '',
+        l.topVideoUrl || '',
+        l.score,
+        l.evergreenScore || 0,
+        lt ? lt.consistency : 'not_scanned',
+        lt ? lt.videosAboveThreshold : 'n/a',
+        lt?.thresholdViews ?? 'n/a',
+        lt?.topVideoSharePct ?? 'n/a',
+        lt?.scoreAdjustment ?? 'n/a',
+        lt?.status ?? 'n/a',
+        lt?.reason || lt?.consistencyNote || 'n/a',
+        v[0]?.views ?? 'n/a',
+        v[1]?.views ?? 'n/a',
+        v[2]?.views ?? 'n/a',
+        lt?.source || 'n/a',
+      ];
+    });
     downloadCsvFile(`evergreen_leads_${label}`, headers, rows);
     setFunnelStage(4);
     showToast(`Exported ${targetLeads.length} channels to CSV!`);
