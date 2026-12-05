@@ -5,6 +5,9 @@ import {
   computeAdFormatBreakdown,
   analyzePromoCodes,
   computeGeographicArbitrage,
+  computeDualProductComparison,
+  ChannelOpportunityRow,
+  OpportunitySegment,
 } from '../utils/intelligence';
 import {
   TrendingUp,
@@ -22,6 +25,9 @@ import {
   ChevronDown,
   ChevronUp,
   DollarSign,
+  Layers,
+  Download,
+  Info,
 } from 'lucide-react';
 
 interface MarketViewProps {
@@ -31,6 +37,8 @@ interface MarketViewProps {
   cpmSettings?: CpmSettings;
   onJumpToUntapped: () => void;
   onJumpToBrandPitch: (brandName?: string) => void;
+  onQueueOpportunityRows?: (rows: ChannelOpportunityRow[], label: string) => void;
+  onExportOpportunityCsv?: (rows: ChannelOpportunityRow[], label: string) => void;
 }
 
 export function matchesDateWindow(daysSincePublished: number | undefined, dateWindow: DateWindow): boolean {
@@ -59,12 +67,16 @@ export const MarketView: React.FC<MarketViewProps> = ({
   cpmSettings = DEFAULT_CPMS,
   onJumpToUntapped,
   onJumpToBrandPitch,
+  onQueueOpportunityRows,
+  onExportOpportunityCsv,
 }) => {
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [adTypeFilter, setAdTypeFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<'views' | 'mentions' | 'avgViews' | 'name'>('views');
   const [expandedBrand, setExpandedBrand] = useState<string | null>(null);
+  const [opportunitySegment, setOpportunitySegment] = useState<'all' | OpportunitySegment>('all');
+  const [opportunitySearch, setOpportunitySearch] = useState('');
 
   const categories = Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[];
 
@@ -82,6 +94,28 @@ export const MarketView: React.FC<MarketViewProps> = ({
   const untappedVideos = dateFilteredMentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
   const untappedViews = untappedVideos.reduce((acc, m) => acc + (m.viewCount || 0), 0);
   const totalSponsoredViews = paidMentions.reduce((acc, m) => acc + (m.viewCount || 0), 0);
+
+  const dualComparison = useMemo(
+    () =>
+      computeDualProductComparison(paidMentions, untappedVideos, leads, {
+        product1Label: 'Advertising Intelligence (Ad Spend)',
+        product2Label: 'Untapped Creator Intelligence (No Detected Ads)',
+      }),
+    [paidMentions, untappedVideos, leads]
+  );
+
+  const filteredOpportunityRows = useMemo(() => {
+    const q = opportunitySearch.trim().toLowerCase();
+    return dualComparison.opportunityMap.filter((row) => {
+      const matchSeg = opportunitySegment === 'all' ? true : row.segment === opportunitySegment;
+      const matchQuery =
+        !q ||
+        row.channelName.toLowerCase().includes(q) ||
+        row.handle.toLowerCase().includes(q) ||
+        row.detectedBrands.some((b) => b.toLowerCase().includes(q));
+      return matchSeg && matchQuery;
+    });
+  }, [dualComparison.opportunityMap, opportunitySegment, opportunitySearch]);
 
   const formatBreakdown = useMemo(() => computeAdFormatBreakdown(dateFilteredMentions), [dateFilteredMentions]);
   const promoIntelligence = useMemo(() => analyzePromoCodes(dateFilteredMentions), [dateFilteredMentions]);
@@ -254,6 +288,282 @@ export const MarketView: React.FC<MarketViewProps> = ({
         </div>
       ) : (
         <>
+          {/* Dual-Product Comparison & Channel-Level Advertising Opportunity Map */}
+          <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 overflow-hidden">
+            <div className="p-5 sm:p-6 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-emerald-400" /> Creator Advertising Opportunity Map
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Channel-level comparison matching Advertising Intelligence (visible brand spend) against Untapped Creator Intelligence (no detected commercial placements).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {onExportOpportunityCsv && filteredOpportunityRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onExportOpportunityCsv(filteredOpportunityRows, `opportunity_map_${opportunitySegment}`)}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Map CSV ({filteredOpportunityRows.length})</span>
+                  </button>
+                )}
+                {onQueueOpportunityRows && filteredOpportunityRows.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onQueueOpportunityRows(
+                        filteredOpportunityRows,
+                        opportunitySegment === 'overlapping_hybrid'
+                          ? 'Hybrid: Proven Sponsor + Open Slot'
+                          : opportunitySegment === 'no_detected_ads'
+                          ? 'Untapped: No Detected Placements'
+                          : 'Opportunity Map Selection'
+                      )
+                    }
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>Queue View to Outreach ({filteredOpportunityRows.length})</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Side-by-Side Quantitative Matrix */}
+            <div className="overflow-x-auto border-b border-slate-800">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 bg-slate-950/50 text-xs font-semibold text-slate-400">
+                    <th className="py-3 px-5">Metric</th>
+                    <th className="py-3 px-5 text-right text-blue-300">Product 1 · Advertising Intelligence</th>
+                    <th className="py-3 px-5 text-right text-emerald-300">Product 2 · Untapped Creators</th>
+                    <th className="py-3 px-5">Discovery Signal</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-xs sm:text-sm">
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-slate-300">Channels Discovered</td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-white">
+                      {dualComparison.product1.channelsCount.toLocaleString()}
+                    </td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                      {dualComparison.product2.channelsCount.toLocaleString()}
+                    </td>
+                    <td className="py-3 px-5 text-slate-400">
+                      {dualComparison.channelMultiplier > 0
+                        ? `${dualComparison.channelMultiplier}x creator pool comparison`
+                        : 'Single-lens session'}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-slate-300">Videos Analyzed</td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-white">
+                      {dualComparison.product1.videosCount.toLocaleString()}
+                    </td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                      {dualComparison.product2.videosCount.toLocaleString()}
+                    </td>
+                    <td className="py-3 px-5 text-slate-400">
+                      {dualComparison.videoMultiplier > 0
+                        ? `${dualComparison.videoMultiplier}x video volume ratio`
+                        : '—'}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-slate-300">Captured Views</td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-white">
+                      {formatViews(dualComparison.product1.totalViews)}
+                    </td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                      {formatViews(dualComparison.product2.totalViews)}
+                    </td>
+                    <td className="py-3 px-5 text-slate-400">
+                      Observed cumulative audience exposure
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-5 font-medium text-slate-300">Avg Views / Video</td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-blue-300">
+                      {formatViews(dualComparison.product1.avgViewsPerVideo)}
+                    </td>
+                    <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                      {formatViews(dualComparison.product2.avgViewsPerVideo)}
+                    </td>
+                    <td className="py-3 px-5 text-slate-400">
+                      {dualComparison.reachPerVideoRatio > 1
+                        ? `Commercial placements average ${dualComparison.reachPerVideoRatio}x higher views/video`
+                        : 'Long-tail creator discovery profile'}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {/* Segment Filters & Search */}
+            <div className="p-4 sm:px-6 bg-slate-950/35 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setOpportunitySegment('all')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    opportunitySegment === 'all'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  All Channels ({dualComparison.opportunityMap.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpportunitySegment('overlapping_hybrid')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    opportunitySegment === 'overlapping_hybrid'
+                      ? 'bg-indigo-600/25 text-indigo-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Overlapping Hybrid ({dualComparison.overlappingCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpportunitySegment('no_detected_ads')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    opportunitySegment === 'no_detected_ads'
+                      ? 'bg-emerald-600/25 text-emerald-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  No Detected Placements ({dualComparison.pureUntappedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpportunitySegment('established_commercial')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    opportunitySegment === 'established_commercial'
+                      ? 'bg-blue-600/25 text-blue-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Established Commercial ({dualComparison.establishedOnlyCount})
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={opportunitySearch}
+                onChange={(e) => setOpportunitySearch(e.target.value)}
+                placeholder="Filter by channel or detected brand..."
+                className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 w-full lg:w-64"
+              />
+            </div>
+
+            {/* Channel-Level Classification Table */}
+            <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="sticky top-0 bg-slate-950 z-10 border-b border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="py-3 px-5">Creator</th>
+                    <th className="py-3 px-4">Opportunity Tier</th>
+                    <th className="py-3 px-4 text-right">Commercial</th>
+                    <th className="py-3 px-4 text-right">No Detected Ads</th>
+                    <th className="py-3 px-4 text-right">Avg Views / Vid</th>
+                    <th className="py-3 px-5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-xs sm:text-sm">
+                  {filteredOpportunityRows.slice(0, 60).map((row) => (
+                    <tr key={row.channelKey} className="hover:bg-slate-800/25 transition-colors">
+                      <td className="py-3.5 px-5 min-w-[200px]">
+                        <div className="font-semibold text-white truncate max-w-[240px]">{row.channelName}</div>
+                        <div className="text-xs text-slate-400 mt-0.5 truncate max-w-[260px]">
+                          {row.handle} · {row.country}
+                          {row.email ? ` · ${row.email}` : ' · Comment ready'}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span
+                          className={`text-xs font-semibold ${
+                            row.segment === 'overlapping_hybrid'
+                              ? 'text-indigo-300'
+                              : row.segment === 'no_detected_ads'
+                              ? 'text-emerald-300'
+                              : 'text-blue-300'
+                          }`}
+                        >
+                          {row.segment === 'overlapping_hybrid'
+                            ? 'Overlapping · Proven + Open Slot'
+                            : row.segment === 'no_detected_ads'
+                            ? 'Emerging · No Detected Placements'
+                            : 'Established · Active Sponsors'}
+                        </span>
+                        {row.detectedBrands.length > 0 && (
+                          <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[220px]">
+                            Brands: {row.detectedBrands.join(', ')}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="text-slate-200">{row.adSpendVideos} vid</div>
+                        <div className="text-[11px] text-slate-400">{formatViews(row.adSpendViews)}</div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="text-emerald-300">{row.untappedVideos} vid</div>
+                        <div className="text-[11px] text-slate-400">{formatViews(row.untappedViews)}</div>
+                      </td>
+                      <td className="py-3.5 px-4 text-right font-mono tabular-nums font-semibold text-white whitespace-nowrap">
+                        {formatViews(row.avgViewsPerVideo)}
+                      </td>
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          {(row.topUntappedVideoUrl || row.topVideoUrl) && (
+                            <a
+                              href={row.topUntappedVideoUrl || row.topVideoUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-xs text-slate-400 hover:text-white transition-colors"
+                              title="Open channel video"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          )}
+                          {onQueueOpportunityRows && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onQueueOpportunityRows(
+                                  [row],
+                                  row.segment === 'overlapping_hybrid'
+                                    ? 'Hybrid: Proven Sponsor + Open Slot'
+                                    : row.segment === 'no_detected_ads'
+                                    ? 'Untapped: No Detected Placements'
+                                    : 'Established Commercial'
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white text-xs font-medium border border-slate-700 transition-colors"
+                            >
+                              Queue
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-950/60 border-t border-slate-800 flex items-center gap-2 text-xs text-slate-400">
+              <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span>
+                Note: Absence of detected links or codes indicates no observed public sponsor disclosures in scanned videos; it does not confirm commercial availability.
+              </span>
+            </div>
+          </div>
+
           {/* Ad Format Breakdown Chart by View Volume */}
           {formatBreakdown.length > 0 && (
             <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">

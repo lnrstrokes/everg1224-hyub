@@ -26,6 +26,7 @@ import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { apiFetchJson } from './utils/apiFetch';
+import { ChannelOpportunityRow } from './utils/intelligence';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
   const csvRows = [
@@ -668,6 +669,7 @@ export default function App() {
     setFunnelStage(4);
     setCurrentTab('reports');
     showToast(`Saved report "${title}"!`);
+    return newReport.id;
   };
 
   const handleGenerateAndSaveReport = async (params: {
@@ -695,6 +697,135 @@ export default function App() {
       subLeads: scopedLeads,
       subMentions: scopedMentions,
     });
+  };
+
+  const handleCreateDualComparisonReports = async (category: string, dateWindow: DateWindow) => {
+    const scopedMentions = mentions.filter((m) => {
+      const matchDate = matchesDateWindow(m.daysSincePublished, dateWindow);
+      const matchCat = category && category !== 'All Categories' ? m.category === category : true;
+      return matchDate && matchCat;
+    });
+
+    const adMentions = scopedMentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
+    const untappedMentions = scopedMentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
+
+    if (adMentions.length === 0 || untappedMentions.length === 0) {
+      showToast(
+        'Dual comparison requires both sponsored videos and untapped videos in the selected category/date range.',
+        'info'
+      );
+      return;
+    }
+
+    const adChannelIds = new Set(adMentions.map((m) => m.channelId || m.channelName));
+    const adLeads = leads.filter((l) => adChannelIds.has(l.id) || adChannelIds.has(l.channelName));
+
+    const untappedChannelIds = new Set(untappedMentions.map((m) => m.channelId || m.channelName));
+    const untappedLeads = leads.filter((l) => untappedChannelIds.has(l.id) || untappedChannelIds.has(l.channelName));
+
+    const baseName = category && category !== 'All Categories' ? category : lastQuery || 'YouTube';
+    const adReportId = await saveCustomSubsetReport({
+      title: `${baseName} — Report 1: Advertising Intelligence`,
+      reportType: 'competitor_spend',
+      category: baseName,
+      subLeads: adLeads,
+      subMentions: adMentions,
+    });
+
+    const untappedReportId = await saveCustomSubsetReport({
+      title: `${baseName} — Report 2: Untapped Creator Intelligence`,
+      reportType: 'untapped_evergreen',
+      category: baseName,
+      subLeads: untappedLeads,
+      subMentions: untappedMentions,
+    });
+
+    showToast('Built Report 1 (Ad Spend) & Report 2 (Untapped Creators) for side-by-side comparison!');
+    return {
+      adReportId: typeof adReportId === 'string' ? adReportId : undefined,
+      untappedReportId: typeof untappedReportId === 'string' ? untappedReportId : undefined,
+    };
+  };
+
+  const handleQueueOpportunityRows = (rows: ChannelOpportunityRow[], label: string) => {
+    const convertedLeads: Lead[] = rows.map((row) =>
+      row.matchedLead
+        ? {
+            ...row.matchedLead,
+            hasAdsOrMonetization: row.segment !== 'no_detected_ads',
+          }
+        : {
+            id: row.channelId,
+            channelName: row.channelName,
+            handle: row.handle,
+            subscribers: row.subscribers,
+            dailyViews: row.dailyViews,
+            monthlyViews: row.dailyViews * 30,
+            engagementRate: 0,
+            regionTier: row.regionTier,
+            country: row.country,
+            commercialIntent:
+              row.segment === 'no_detected_ads'
+                ? 'No Detected Commercial Placements'
+                : row.segment === 'overlapping_hybrid'
+                ? 'Hybrid: Proven Sponsor + Open Slot'
+                : 'Established Commercial Reach',
+            accessibility: row.email ? 'Email Found' : 'No Email',
+            email: row.email,
+            emailConfidence: row.email ? 'From Discovery Dataset' : null,
+            score: 85,
+            niche: lastQuery || 'YouTube',
+            verifiedMentions: row.adSpendVideos,
+            activeSponsors: row.detectedBrands,
+            primaryType: row.adSpendVideos > 0 ? 'sponsored_video' : 'unsponsored',
+            hasAdsOrMonetization: row.segment !== 'no_detected_ads',
+            isUntappedEvergreen: row.untappedVideos > 0,
+            topVideoTitle: row.topVideoTitle,
+            topVideoUrl: row.topUntappedVideoUrl || row.topVideoUrl,
+          }
+    );
+    handleBulkQueueOutreach(convertedLeads, label);
+  };
+
+  const handleExportOpportunityCsv = (rows: ChannelOpportunityRow[], label: string) => {
+    const headers = [
+      'Channel Name',
+      'Handle',
+      'Opportunity Classification',
+      'Country',
+      'Email',
+      'Subscribers',
+      'Est. Daily Views',
+      'Commercial Videos',
+      'Commercial Views',
+      'Untapped Videos',
+      'Untapped Views',
+      'Avg Views / Video',
+      'Detected Brands',
+      'Reference Video URL',
+    ];
+    const csvRows = rows.map((r) => [
+      r.channelName,
+      r.handle,
+      r.segment === 'overlapping_hybrid'
+        ? 'Overlapping Hybrid (Established + Untapped)'
+        : r.segment === 'no_detected_ads'
+        ? 'Emerging (No Detected Placements)'
+        : 'Established Commercial Reach',
+      r.country,
+      r.email || 'None',
+      r.subscribers,
+      r.dailyViews,
+      r.adSpendVideos,
+      r.adSpendViews,
+      r.untappedVideos,
+      r.untappedViews,
+      r.avgViewsPerVideo,
+      r.detectedBrands.join(' | '),
+      r.topUntappedVideoUrl || r.topVideoUrl || '',
+    ]);
+    downloadCsvFile(`evergreen_opportunity_map_${label}`, headers, csvRows);
+    showToast(`Exported ${rows.length} channels from Creator Opportunity Map!`);
   };
 
   const handleBulkSaveMentionsToReport = (selectedMentions: Mention[], label: string) => {
@@ -813,6 +944,11 @@ export default function App() {
                 appendMode: true,
               })
             }
+            onOpenMarketOpportunityMap={() => setCurrentTab('market')}
+            onOpenSponsoredMentions={() => {
+              setMentionsInitialMode('sponsored');
+              setCurrentTab('mentions');
+            }}
           />
         )}
         {currentTab === 'leads' && (
@@ -863,6 +999,8 @@ export default function App() {
               setOutreachInitialMode('brands');
               setCurrentTab('outreach');
             }}
+            onQueueOpportunityRows={handleQueueOpportunityRows}
+            onExportOpportunityCsv={handleExportOpportunityCsv}
           />
         )}
         {currentTab === 'queue' && (
@@ -889,6 +1027,9 @@ export default function App() {
             lastQuery={lastQuery}
             onSelectReport={setActiveReportId}
             onGenerateAndSaveReport={handleGenerateAndSaveReport}
+            onCreateDualComparisonReports={handleCreateDualComparisonReports}
+            onQueueOpportunityRows={handleQueueOpportunityRows}
+            onExportOpportunityCsv={handleExportOpportunityCsv}
             onDeleteReport={(id) => {
               setSavedReports((prev) => prev.filter((r) => r.id !== id));
               if (activeReportId === id) setActiveReportId(null);

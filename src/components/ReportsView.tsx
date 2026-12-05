@@ -14,9 +14,17 @@ import {
   Calendar,
   PenTool,
   Copy,
+  Layers,
+  Send,
+  Info,
 } from 'lucide-react';
 import { Lead, Mention, SavedReport, DateWindow } from '../types';
 import { apiFetchJson } from '../utils/apiFetch';
+import {
+  computeDualProductComparison,
+  ChannelOpportunityRow,
+  OpportunitySegment,
+} from '../utils/intelligence';
 
 interface ReportsViewProps {
   leads: Lead[];
@@ -31,6 +39,12 @@ interface ReportsViewProps {
     category: string;
     dateWindow: DateWindow;
   }) => Promise<void>;
+  onCreateDualComparisonReports?: (category: string, dateWindow: DateWindow) => Promise<{
+    adReportId?: string;
+    untappedReportId?: string;
+  } | void>;
+  onQueueOpportunityRows?: (rows: ChannelOpportunityRow[], label: string) => void;
+  onExportOpportunityCsv?: (rows: ChannelOpportunityRow[], label: string) => void;
   onDeleteReport: (id: string) => void;
   onExportReportCsv: (report: SavedReport) => void;
   onExportSessionCsv: () => void;
@@ -95,17 +109,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   lastQuery,
   onSelectReport,
   onGenerateAndSaveReport,
+  onCreateDualComparisonReports,
+  onQueueOpportunityRows,
+  onExportOpportunityCsv,
   onDeleteReport,
   onExportReportCsv,
   onExportSessionCsv,
   onCopyShareReport,
   onNotify,
 }) => {
+  const [viewTab, setViewTab] = useState<'library' | 'compare'>('library');
   const [title, setTitle] = useState('');
   const [reportType, setReportType] = useState<SavedReport['reportType']>('full_market');
   const [genCategory, setGenCategory] = useState('');
   const [genDateWindow, setGenDateWindow] = useState<DateWindow>('all');
   const [generating, setGenerating] = useState(false);
+  const [creatingDual, setCreatingDual] = useState(false);
+
+  // Dual Report Comparison State
+  const defaultAdReport = savedReports.find((r) => r.reportType === 'competitor_spend') || savedReports[0];
+  const defaultUntappedReport =
+    savedReports.find((r) => r.reportType === 'untapped_evergreen') ||
+    savedReports.find((r) => r.id !== defaultAdReport?.id) ||
+    savedReports[0];
+
+  const [compareReport1Id, setCompareReport1Id] = useState<string>(defaultAdReport?.id || '');
+  const [compareReport2Id, setCompareReport2Id] = useState<string>(defaultUntappedReport?.id || '');
+  const [compareSegment, setCompareSegment] = useState<'all' | OpportunitySegment>('all');
 
   // Saved Reports List Filtering & Sorting
   const [listCategoryFilter, setListCategoryFilter] = useState('');
@@ -227,29 +257,96 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     { id: 'social_outreach', label: 'Social DM / Outreach' },
   ];
 
+  const report1 = savedReports.find((r) => r.id === compareReport1Id) || defaultAdReport || null;
+  const report2 = savedReports.find((r) => r.id === compareReport2Id) || defaultUntappedReport || null;
+
+  const crossReportComparison = useMemo(() => {
+    if (!report1 || !report2) return null;
+    const combinedLeads = [...report1.leads, ...report2.leads, ...leads];
+    return computeDualProductComparison(report1.mentions, report2.mentions, combinedLeads, {
+      product1Label: report1.title,
+      product2Label: report2.title,
+    });
+  }, [report1, report2, leads]);
+
+  const filteredCompareRows = useMemo(() => {
+    if (!crossReportComparison) return [];
+    if (compareSegment === 'all') return crossReportComparison.opportunityMap;
+    return crossReportComparison.opportunityMap.filter((r) => r.segment === compareSegment);
+  }, [crossReportComparison, compareSegment]);
+
+  const handleDualQuickSplit = async () => {
+    if (!onCreateDualComparisonReports) return;
+    setCreatingDual(true);
+    try {
+      const res = await onCreateDualComparisonReports(genCategory || lastQuery || 'All Categories', genDateWindow);
+      if (res?.adReportId) setCompareReport1Id(res.adReportId);
+      if (res?.untappedReportId) setCompareReport2Id(res.untappedReportId);
+      setViewTab('compare');
+    } finally {
+      setCreatingDual(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header + Generator Bar */}
       <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
               <FileText className="w-5 h-5 text-emerald-400" />
-              <h2 className="text-lg sm:text-xl font-bold text-white">Selectable Intelligence Reports &amp; Content Studio</h2>
+              <h2 className="text-lg sm:text-xl font-bold text-white">Selectable Intelligence Reports &amp; Opportunity Comparison</h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Build live reports from any category or selection, then turn any selected report into unique articles and social outreach.
+              Build Advertising Intelligence and Untapped Creator reports, compare any two reports at the channel level, or repurpose findings into unique content.
             </p>
           </div>
 
-          <button
-            onClick={onExportSessionCsv}
-            disabled={leads.length === 0}
-            className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all disabled:opacity-50 shrink-0"
-          >
-            <Download className="w-4 h-4" />
-            <span>Export Full Session CSV ({leads.length})</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setViewTab('library')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  viewTab === 'library' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Reports &amp; Studio ({savedReports.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewTab('compare')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+                  viewTab === 'compare' ? 'bg-emerald-600/25 text-emerald-200' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Compare 2 Reports</span>
+              </button>
+            </div>
+
+            {onCreateDualComparisonReports && (
+              <button
+                type="button"
+                onClick={handleDualQuickSplit}
+                disabled={creatingDual || mentions.length === 0}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all disabled:opacity-50"
+              >
+                {creatingDual ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+                <span>Build &amp; Compare Dual Reports</span>
+              </button>
+            )}
+
+            <button
+              onClick={onExportSessionCsv}
+              disabled={leads.length === 0}
+              className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-all disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Session ({leads.length})</span>
+            </button>
+          </div>
         </div>
 
         {/* Report Builder Form */}
@@ -312,6 +409,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Main Split View: Selectable Saved Reports List + Active Report Viewer */}
+      {viewTab === 'library' && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Saved Reports Selector (4 cols) */}
         <div className="lg:col-span-4 bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-4 space-y-4">
@@ -611,6 +709,282 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           )}
         </div>
       </div>
+      )}
+
+      {/* Report-to-Report Channel Overlap Comparison Mode */}
+      {viewTab === 'compare' && (
+        <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 overflow-hidden">
+          <div className="p-5 sm:p-6 border-b border-slate-800 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-emerald-400" /> Cross-Report Creator Opportunity Comparison
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Select any two saved reports (for example, Report 1: Ad Spend vs. Report 2: Untapped Evergreen) to compare metrics and surface overlapping creators at the channel level.
+                </p>
+              </div>
+
+              {crossReportComparison && filteredCompareRows.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {onExportOpportunityCsv && (
+                    <button
+                      type="button"
+                      onClick={() => onExportOpportunityCsv(filteredCompareRows, `report_comparison_${compareSegment}`)}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Comparison CSV ({filteredCompareRows.length})</span>
+                    </button>
+                  )}
+                  {onQueueOpportunityRows && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onQueueOpportunityRows(
+                          filteredCompareRows,
+                          compareSegment === 'overlapping_hybrid'
+                            ? 'Cross-Report Overlap: Hybrid Creator'
+                            : compareSegment === 'no_detected_ads'
+                            ? 'Report 2: No Detected Placements'
+                            : 'Cross-Report Comparison Selection'
+                        )
+                      }
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Queue Segment ({filteredCompareRows.length})</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {savedReports.length < 2 ? (
+              <div className="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center space-y-3">
+                <p className="text-xs sm:text-sm text-slate-300">
+                  Save at least 2 reports (e.g., <strong>Competitor Ad Spend Audit</strong> and <strong>Untapped Evergreen</strong>), or click <strong>Build &amp; Compare Dual Reports</strong> above to generate both automatically from your current session.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-blue-300">Report 1 · Advertising Intelligence</label>
+                  <select
+                    value={report1?.id || ''}
+                    onChange={(e) => setCompareReport1Id(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-blue-500"
+                  >
+                    {savedReports.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.title} ({r.channelsCount} ch · {r.videosCount} vid · {formatViews(r.totalViews)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-emerald-300">Report 2 · Untapped Creator Intelligence</label>
+                  <select
+                    value={report2?.id || ''}
+                    onChange={(e) => setCompareReport2Id(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  >
+                    {savedReports.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.title} ({r.channelsCount} ch · {r.videosCount} vid · {formatViews(r.totalViews)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {savedReports.length >= 2 && crossReportComparison && (
+            <>
+              <div className="overflow-x-auto border-b border-slate-800">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950/50 text-xs font-semibold text-slate-400">
+                      <th className="py-3 px-5">Metric</th>
+                      <th className="py-3 px-5 text-right text-blue-300">Report 1</th>
+                      <th className="py-3 px-5 text-right text-emerald-300">Report 2</th>
+                      <th className="py-3 px-5">Comparative Insight</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 text-xs sm:text-sm">
+                    <tr>
+                      <td className="py-3 px-5 font-medium text-slate-300">Channels</td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-white">
+                        {crossReportComparison.product1.channelsCount.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                        {crossReportComparison.product2.channelsCount.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-5 text-slate-400">
+                        {crossReportComparison.channelMultiplier > 0
+                          ? `Report 2 covers ${crossReportComparison.channelMultiplier}x channels vs Report 1`
+                          : '—'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-5 font-medium text-slate-300">Videos</td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-white">
+                        {crossReportComparison.product1.videosCount.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                        {crossReportComparison.product2.videosCount.toLocaleString()}
+                      </td>
+                      <td className="py-3 px-5 text-slate-400">
+                        {crossReportComparison.videoMultiplier > 0
+                          ? `Report 2 tracks ${crossReportComparison.videoMultiplier}x video count`
+                          : '—'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-5 font-medium text-slate-300">Captured Views</td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-white">
+                        {formatViews(crossReportComparison.product1.totalViews)}
+                      </td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                        {formatViews(crossReportComparison.product2.totalViews)}
+                      </td>
+                      <td className="py-3 px-5 text-slate-400">Combined audience footprint</td>
+                    </tr>
+                    <tr>
+                      <td className="py-3 px-5 font-medium text-slate-300">Views / Video</td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-blue-300">
+                        {formatViews(crossReportComparison.product1.avgViewsPerVideo)}
+                      </td>
+                      <td className="py-3 px-5 text-right font-mono tabular-nums font-bold text-emerald-300">
+                        {formatViews(crossReportComparison.product2.avgViewsPerVideo)}
+                      </td>
+                      <td className="py-3 px-5 text-slate-400">
+                        {crossReportComparison.reachPerVideoRatio > 1
+                          ? `Report 1 averages ${crossReportComparison.reachPerVideoRatio}x views/video`
+                          : 'Broad long-tail video reach'}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="p-4 sm:px-6 bg-slate-950/35 border-b border-slate-800 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCompareSegment('all')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    compareSegment === 'all' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  All ({crossReportComparison.opportunityMap.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompareSegment('overlapping_hybrid')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    compareSegment === 'overlapping_hybrid'
+                      ? 'bg-indigo-600/25 text-indigo-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Overlapping Creators ({crossReportComparison.overlappingCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompareSegment('no_detected_ads')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    compareSegment === 'no_detected_ads'
+                      ? 'bg-emerald-600/25 text-emerald-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Report 2 Only · No Detected Ads ({crossReportComparison.pureUntappedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompareSegment('established_commercial')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    compareSegment === 'established_commercial'
+                      ? 'bg-blue-600/25 text-blue-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Report 1 Only · Established ({crossReportComparison.establishedOnlyCount})
+                </button>
+              </div>
+
+              <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 bg-slate-950 z-10 border-b border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="py-3 px-5">Channel</th>
+                      <th className="py-3 px-4">Classification</th>
+                      <th className="py-3 px-4 text-right">Report 1</th>
+                      <th className="py-3 px-4 text-right">Report 2</th>
+                      <th className="py-3 px-5 text-right">Outreach</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 text-xs sm:text-sm">
+                    {filteredCompareRows.slice(0, 75).map((row) => (
+                      <tr key={row.channelKey} className="hover:bg-slate-800/25 transition-colors">
+                        <td className="py-3 px-5">
+                          <div className="font-semibold text-white">{row.channelName}</div>
+                          <div className="text-xs text-slate-400">
+                            {row.handle} · {row.email || 'Comment ready'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`text-xs font-semibold ${
+                              row.segment === 'overlapping_hybrid'
+                                ? 'text-indigo-300'
+                                : row.segment === 'no_detected_ads'
+                                ? 'text-emerald-300'
+                                : 'text-blue-300'
+                            }`}
+                          >
+                            {row.segment === 'overlapping_hybrid'
+                              ? 'Overlapping · Established + Untapped Slot'
+                              : row.segment === 'no_detected_ads'
+                              ? 'Emerging · No Detected Placements'
+                              : 'Established Commercial Reach'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200">
+                          {row.adSpendVideos} vid · {formatViews(row.adSpendViews)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-300">
+                          {row.untappedVideos} vid · {formatViews(row.untappedViews)}
+                        </td>
+                        <td className="py-3 px-5 text-right">
+                          {onQueueOpportunityRows && (
+                            <button
+                              type="button"
+                              onClick={() => onQueueOpportunityRows([row], 'Cross-Report Comparison Match')}
+                              className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white text-xs font-medium border border-slate-700 transition-colors"
+                            >
+                              Queue
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="px-5 py-3 bg-slate-950/60 border-t border-slate-800 flex items-center gap-2 text-xs text-slate-400">
+                <Info className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                <span>
+                  Neither report alone establishes that all identified creators are commercially available or willing to accept sponsorships.
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 };

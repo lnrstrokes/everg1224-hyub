@@ -301,3 +301,254 @@ export function computeGeographicArbitrage(leads: Lead[], cpmSettings: CpmSettin
     avgCpm: Number(((t.minCpm + t.maxCpm) / 2).toFixed(2)),
   }));
 }
+
+export type OpportunitySegment = 'overlapping_hybrid' | 'no_detected_ads' | 'established_commercial';
+
+export interface ProductMetricsSummary {
+  label: string;
+  channelsCount: number;
+  videosCount: number;
+  totalViews: number;
+  avgViewsPerVideo: number;
+}
+
+export interface ChannelOpportunityRow {
+  channelKey: string;
+  channelName: string;
+  handle: string;
+  channelId: string;
+  country: string;
+  regionTier: number;
+  subscribers: number;
+  dailyViews: number;
+  email: string | null;
+  segment: OpportunitySegment;
+  adSpendVideos: number;
+  adSpendViews: number;
+  untappedVideos: number;
+  untappedViews: number;
+  totalCapturedViews: number;
+  avgViewsPerVideo: number;
+  detectedBrands: string[];
+  topAdVideoUrl?: string;
+  topUntappedVideoUrl?: string;
+  topVideoTitle?: string;
+  topVideoUrl?: string;
+  matchedLead?: Lead;
+}
+
+export interface DualProductComparison {
+  product1: ProductMetricsSummary;
+  product2: ProductMetricsSummary;
+  channelMultiplier: number;
+  videoMultiplier: number;
+  reachPerVideoRatio: number;
+  overlappingCount: number;
+  pureUntappedCount: number;
+  establishedOnlyCount: number;
+  opportunityMap: ChannelOpportunityRow[];
+}
+
+function getCanonicalChannelKey(channelId?: string, channelName?: string): string {
+  const id = (channelId || '').trim();
+  if (id && id.startsWith('UC') && id.length >= 16) {
+    return `id:${id}`;
+  }
+  const cleanName = (channelName || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return cleanName ? `name:${cleanName}` : `id:${id}`;
+}
+
+export function computeDualProductComparison(
+  adSpendMentions: Mention[],
+  untappedMentions: Mention[],
+  leads: Lead[],
+  labels: { product1Label?: string; product2Label?: string } = {}
+): DualProductComparison {
+  const leadByKey = new Map<string, Lead>();
+  for (const l of leads) {
+    leadByKey.set(getCanonicalChannelKey(l.id, l.channelName), l);
+    if (l.channelName) {
+      leadByKey.set(`name:${l.channelName.trim().toLowerCase().replace(/\s+/g, ' ')}`, l);
+    }
+  }
+
+  interface Accumulator {
+    channelKey: string;
+    channelName: string;
+    channelId: string;
+    adSpendVideos: number;
+    adSpendViews: number;
+    untappedVideos: number;
+    untappedViews: number;
+    detectedBrands: Set<string>;
+    topAdVideoUrl?: string;
+    topAdViews: number;
+    topUntappedVideoUrl?: string;
+    topUntappedViews: number;
+    topVideoTitle?: string;
+    topVideoUrl?: string;
+    topAnyViews: number;
+  }
+
+  const accMap = new Map<string, Accumulator>();
+  const p1Channels = new Set<string>();
+  const p2Channels = new Set<string>();
+  let p1Views = 0;
+  let p2Views = 0;
+
+  const ensureEntry = (m: Mention): Accumulator => {
+    const key = getCanonicalChannelKey(m.channelId, m.channelName);
+    let entry = accMap.get(key);
+    if (!entry) {
+      entry = {
+        channelKey: key,
+        channelName: m.channelName || 'Unknown Channel',
+        channelId: m.channelId || '',
+        adSpendVideos: 0,
+        adSpendViews: 0,
+        untappedVideos: 0,
+        untappedViews: 0,
+        detectedBrands: new Set<string>(),
+        topAdViews: -1,
+        topUntappedViews: -1,
+        topAnyViews: -1,
+      };
+      accMap.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const m of adSpendMentions) {
+    const entry = ensureEntry(m);
+    const views = m.viewCount || 0;
+    p1Channels.add(entry.channelKey);
+    p1Views += views;
+    entry.adSpendVideos += 1;
+    entry.adSpendViews += views;
+    if (
+      m.brand &&
+      m.brand !== 'None (No Ads)' &&
+      m.brand !== 'Sponsor / Affiliate Detected' &&
+      !m.brand.includes('Needs ')
+    ) {
+      entry.detectedBrands.add(m.brand);
+    }
+    if (views > entry.topAdViews) {
+      entry.topAdViews = views;
+      entry.topAdVideoUrl = m.videoUrl;
+    }
+    if (views > entry.topAnyViews) {
+      entry.topAnyViews = views;
+      entry.topVideoTitle = m.videoTitle;
+      entry.topVideoUrl = m.videoUrl;
+    }
+  }
+
+  for (const m of untappedMentions) {
+    const entry = ensureEntry(m);
+    const views = m.viewCount || 0;
+    p2Channels.add(entry.channelKey);
+    p2Views += views;
+    entry.untappedVideos += 1;
+    entry.untappedViews += views;
+    if (views > entry.topUntappedViews) {
+      entry.topUntappedViews = views;
+      entry.topUntappedVideoUrl = m.videoUrl;
+    }
+    if (views > entry.topAnyViews) {
+      entry.topAnyViews = views;
+      entry.topVideoTitle = m.videoTitle;
+      entry.topVideoUrl = m.videoUrl;
+    }
+  }
+
+  const opportunityMap: ChannelOpportunityRow[] = [];
+  let overlappingCount = 0;
+  let pureUntappedCount = 0;
+  let establishedOnlyCount = 0;
+
+  for (const entry of accMap.values()) {
+    const hasAd = entry.adSpendVideos > 0;
+    const hasUntapped = entry.untappedVideos > 0;
+    const segment: OpportunitySegment =
+      hasAd && hasUntapped
+        ? 'overlapping_hybrid'
+        : hasUntapped
+        ? 'no_detected_ads'
+        : 'established_commercial';
+
+    if (segment === 'overlapping_hybrid') overlappingCount += 1;
+    else if (segment === 'no_detected_ads') pureUntappedCount += 1;
+    else establishedOnlyCount += 1;
+
+    const matchedLead =
+      leadByKey.get(entry.channelKey) ||
+      leadByKey.get(`name:${entry.channelName.trim().toLowerCase().replace(/\s+/g, ' ')}`);
+
+    const totalVideos = entry.adSpendVideos + entry.untappedVideos;
+    const totalCapturedViews = entry.adSpendViews + entry.untappedViews;
+
+    opportunityMap.push({
+      channelKey: entry.channelKey,
+      channelName: entry.channelName,
+      handle: matchedLead?.handle || `@${entry.channelName.replace(/\s+/g, '').toLowerCase()}`,
+      channelId: matchedLead?.id || entry.channelId || entry.channelKey,
+      country: matchedLead?.country || 'Unknown',
+      regionTier: matchedLead?.regionTier || 1,
+      subscribers: matchedLead?.subscribers || 0,
+      dailyViews: matchedLead?.dailyViews || Math.round(totalCapturedViews / Math.max(1, totalVideos * 30)),
+      email: matchedLead?.email || null,
+      segment,
+      adSpendVideos: entry.adSpendVideos,
+      adSpendViews: entry.adSpendViews,
+      untappedVideos: entry.untappedVideos,
+      untappedViews: entry.untappedViews,
+      totalCapturedViews,
+      avgViewsPerVideo: totalVideos > 0 ? Math.round(totalCapturedViews / totalVideos) : 0,
+      detectedBrands: Array.from(entry.detectedBrands),
+      topAdVideoUrl: entry.topAdVideoUrl,
+      topUntappedVideoUrl: entry.topUntappedVideoUrl,
+      topVideoTitle: entry.topVideoTitle || matchedLead?.topVideoTitle,
+      topVideoUrl: entry.topVideoUrl || matchedLead?.topVideoUrl,
+      matchedLead,
+    });
+  }
+
+  const segmentWeight: Record<OpportunitySegment, number> = {
+    overlapping_hybrid: 0,
+    no_detected_ads: 1,
+    established_commercial: 2,
+  };
+
+  opportunityMap.sort(
+    (a, b) => segmentWeight[a.segment] - segmentWeight[b.segment] || b.totalCapturedViews - a.totalCapturedViews
+  );
+
+  const p1Avg = adSpendMentions.length > 0 ? Math.round(p1Views / adSpendMentions.length) : 0;
+  const p2Avg = untappedMentions.length > 0 ? Math.round(p2Views / untappedMentions.length) : 0;
+
+  return {
+    product1: {
+      label: labels.product1Label || 'Advertising Intelligence (Ad Spend)',
+      channelsCount: p1Channels.size,
+      videosCount: adSpendMentions.length,
+      totalViews: p1Views,
+      avgViewsPerVideo: p1Avg,
+    },
+    product2: {
+      label: labels.product2Label || 'Untapped Creator Intelligence (No Ads)',
+      channelsCount: p2Channels.size,
+      videosCount: untappedMentions.length,
+      totalViews: p2Views,
+      avgViewsPerVideo: p2Avg,
+    },
+    channelMultiplier: p1Channels.size > 0 ? Number((p2Channels.size / p1Channels.size).toFixed(1)) : 0,
+    videoMultiplier: adSpendMentions.length > 0 ? Number((untappedMentions.length / adSpendMentions.length).toFixed(1)) : 0,
+    reachPerVideoRatio: p2Avg > 0 ? Number((p1Avg / p2Avg).toFixed(1)) : 0,
+    overlappingCount,
+    pureUntappedCount,
+    establishedOnlyCount,
+    opportunityMap,
+  };
+}
+
