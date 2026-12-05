@@ -25,6 +25,8 @@ import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
 import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
+import { ChatView } from './components/ChatView';
+import { OutreachApprovalView } from './components/OutreachApprovalView';
 import { AdminLockScreen } from './components/AdminLockScreen';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import {
@@ -1159,9 +1161,7 @@ export default function App() {
         {currentTab === 'strategy' && (
           <StrategyView strategies={strategies} onActivateAndSearch={handleActivateStrategyAndSearch} />
         )}
-        {currentTab === 'ai' && (
-          <AiStudioView integrationStatus={integrationStatus} onOpenSettings={() => setCurrentTab('settings')} />
-        )}
+        {currentTab === 'ai' && <ChatView onNotify={showToast} />}
         {currentTab === 'reports' && (
           <ReportsView
             leads={leads}
@@ -1235,6 +1235,7 @@ export default function App() {
             onNotify={showToast}
           />
         )}
+        {currentTab === 'approve' && <OutreachApprovalView onNotify={showToast} />}
         {currentTab === 'settings' && (
           <SettingsView
             cpmSettings={cpmSettings}

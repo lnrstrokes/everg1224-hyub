@@ -7,6 +7,7 @@ import {
   isCommercialSignal,
   TEXT_ONLY_CLEAN_DISCLAIMER,
 } from '../utils/intelligence';
+import { isInstitutionalMention } from '../utils/institutional';
 import {
   TrendingUp,
   Users,
@@ -18,6 +19,7 @@ import {
   Compass,
   ArrowRight,
   Info,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -49,6 +51,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const monthlyReachM = ((totalDailyReach * 30) / 1000000).toFixed(2);
   const emailFoundCount = leads.filter((l) => Boolean(l.email)).length;
   const emailPct = leads.length ? Math.round((emailFoundCount / leads.length) * 100) : 0;
+
+  /**
+   * Institutional split.
+   *
+   * A mention is institutional when its channel is one of the hardcoded
+   * institutional domains. Those views count toward Total Market Views but are
+   * excluded from Actionable Clean Inventory — that exclusion is the whole
+   * commercial point of the metric.
+   */
+  const institutionalCount = mentions.filter((m) => isInstitutionalMention(m)).length;
+  const cleanMentions = mentions.filter((m) => !isInstitutionalMention(m));
+  const cleanInventoryCount = cleanMentions.length;
+  const cleanInventoryViews = cleanMentions.reduce((acc, m) => acc + (m.viewCount || 0), 0);
+  const totalMarketViews = mentions.reduce((acc, m) => acc + (m.viewCount || 0), 0);
 
   const dualComparison = useMemo(() => {
     const adSpend = mentions.filter((m) =>
@@ -196,6 +212,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <span>
             Signals reflect publicly visible descriptions and comments only. Neither dataset establishes whether an identified creator is commercially available or willing to accept sponsorships.
           </span>
+        </div>
+      </div>
+
+      {/* Headline: Actionable Clean Inventory (institutional excluded) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-950/70 via-slate-900 to-slate-900 border border-emerald-800/50 p-5 sm:p-6">
+          <div className="flex items-center justify-between text-emerald-300 text-xs font-semibold">
+            <span>Actionable Clean Inventory</span>
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <div className="text-3xl sm:text-4xl font-black text-white font-mono tabular-nums mt-2">
+            {formatCompactViews(cleanInventoryViews)}
+            <span className="text-base sm:text-lg text-slate-400 font-bold ml-1.5">Views</span>
+          </div>
+          <div className="text-xs text-emerald-400/90 mt-1.5 font-medium">
+            {cleanInventoryCount} clean, non-institutional video{cleanInventoryCount === 1 ? '' : 's'}
+          </div>
+          <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+            Institutional channels are excluded from this figure.
+          </p>
+        </div>
+
+        <div className="relative overflow-hidden rounded-2xl bg-slate-900/70 border border-slate-800 p-5 sm:p-6">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
+            <span>Total Market Views</span>
+            <BarChart3 className="w-4 h-4 text-blue-400" />
+          </div>
+          <div className="text-3xl sm:text-4xl font-black text-white font-mono tabular-nums mt-2">
+            {formatCompactViews(totalMarketViews)}
+            <span className="text-base sm:text-lg text-slate-400 font-bold ml-1.5">Views</span>
+          </div>
+          <div className="text-xs text-slate-400 mt-1.5 font-medium">
+            Includes {institutionalCount} institutional video{institutionalCount === 1 ? '' : 's'}
+          </div>
+          <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+            Full market size, institutional included.
+          </p>
         </div>
       </div>
 

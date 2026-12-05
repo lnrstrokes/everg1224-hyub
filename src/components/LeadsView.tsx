@@ -11,6 +11,7 @@ import {
   TEXT_ONLY_CLEAN_DISCLAIMER,
   AgencyNetwork,
 } from '../utils/intelligence';
+import { isInstitutionalMention } from '../utils/institutional';
 import {
   Search,
   LayoutGrid,
@@ -612,6 +613,21 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                               Agency Network
                             </span>
                           )}
+                          {isInstitutionalMention(lead) ? (
+                            <span
+                              title="Institutional channel — counts toward Total Market Views but is excluded from Actionable Clean Inventory."
+                              className="px-1.5 py-0.5 rounded bg-slate-600/25 text-slate-300 border border-slate-500/40 text-[10px] font-bold"
+                            >
+                              Institutional/Non-Bookable
+                            </span>
+                          ) : (
+                            <span
+                              title="Clean, non-institutional creator — eligible for outreach."
+                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold"
+                            >
+                              Verified Actionable
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-400 mt-0.5">{lead.handle} · {lead.niche}</div>
                         {lead.topVideoUrl && (
@@ -670,20 +686,34 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                                 </div>
                               )}
                               {lt.videos.length > 0 && (
-                                <div className="mt-1 space-y-0.5">
-                                  {lt.videos.map((v) => (
-                                    <a
-                                      key={v.videoId}
-                                      href={v.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      title={`${v.title} — ${formatMetric(v.views)} views, ${formatMetric(v.engagementRatePct, '%')} engagement`}
-                                      className="block text-[10px] text-blue-400 hover:text-blue-300 truncate"
-                                    >
-                                      {formatMetric(v.views)} views · {v.daysSincePublished ?? 'n/a'}d ago
-                                    </a>
-                                  ))}
-                                </div>
+                                <table className="mt-1.5 w-full text-[10px] border-t border-slate-800/70">
+                                  <thead>
+                                    <tr className="text-slate-500">
+                                      <th className="text-left font-medium py-0.5 pr-1">Video</th>
+                                      <th className="text-right font-medium py-0.5 pl-1 whitespace-nowrap">Views</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {lt.videos.map((v) => (
+                                      <tr key={v.videoId} className="border-t border-slate-800/40">
+                                        <td className="py-0.5 pr-1 max-w-[130px]">
+                                          <a
+                                            href={v.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title={`${v.title} — ${formatMetric(v.views)} views, ${formatMetric(v.engagementRatePct, '%')} engagement`}
+                                            className="block text-blue-400 hover:text-blue-300 truncate"
+                                          >
+                                            {v.title}
+                                          </a>
+                                        </td>
+                                        <td className="py-0.5 pl-1 text-right text-slate-400 font-mono tabular-nums whitespace-nowrap">
+                                          {formatMetric(v.views)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
                               )}
                             </div>
                           );

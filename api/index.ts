@@ -2,6 +2,26 @@ import express, { Request, Response, NextFunction } from 'express';
 import dotenv from 'dotenv';
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
+import {
+  HARD_MAX_DAILY_EMAILS,
+  isMaskedValue,
+  maskedSettings,
+  parseKeyLines,
+  resolveSettings,
+  saveSettings,
+} from './settings.js';
+import { KeyManager, httpError } from './key-manager.js';
+import { getSpreadsheetMeta, parseServiceAccount } from './google-sheets.js';
+import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from './ai-chat.js';
+import { TABS, executeTool, type ToolContext } from './ai-tools.js';
+import { readSheetObjects } from './google-sheets.js';
+import {
+  MAX_DELAY_MINUTES,
+  MIN_DELAY_MINUTES,
+  countSentToday,
+  processOutreachQueue,
+  readQueue,
+} from './outreach.js';
 
 try {
   dotenv.config();
@@ -2825,6 +2845,359 @@ app.get('/api/proxy/thumbnail', async (req, res) => {
     return res.send(buffer);
   } catch {
     return res.status(502).json({ error: 'Failed to load video thumbnail.' });
+  }
+});
+
+/* ========================================================================== */
+/* Secure Settings                                                            */
+/* ========================================================================== */
+
+// Returns a MASKED projection only. There is deliberately no route that ever
+// returns a raw secret to the browser.
+app.get('/api/settings', requireAdminAuth, async (_req, res) => {
+  try {
+    const masked = await maskedSettings();
+    res.json({ success: true, settings: masked });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Could not read settings.' });
+  }
+});
+
+app.post('/api/settings', requireAdminAuth, async (req, res) => {
+  const body = req.body || {};
+
+  // A masked value coming back means "unchanged" — never overwrite a real key
+  // with the literal mask string.
+  const patch: Record<string, unknown> = {};
+
+  if (typeof body.youtubeApiKey === 'string' && !isMaskedValue(body.youtubeApiKey)) {
+    patch.youtubeApiKey = body.youtubeApiKey.trim();
+  }
+  const gemini = parseKeyLines(body.geminiApiKeys);
+  if (gemini !== undefined) patch.geminiApiKeys = gemini;
+  const groq = parseKeyLines(body.groqApiKeys);
+  if (groq !== undefined) patch.groqApiKeys = groq;
+
+  if (typeof body.googleServiceAccountJson === 'string' && !isMaskedValue(body.googleServiceAccountJson)) {
+    const raw = body.googleServiceAccountJson.trim();
+    if (raw) {
+      // Validate before storing: a broken JSON blob would fail silently at scan
+      // time, which is exactly the class of bug this rebuild is fixing.
+      const parsed = parseServiceAccount(raw);
+      if (!parsed) {
+        return res.status(400).json({
+          success: false,
+          error:
+            'Service Account JSON is invalid. Paste the full JSON file including client_email and private_key.',
+        });
+      }
+    }
+    patch.googleServiceAccountJson = raw;
+  }
+
+  if (typeof body.googleSheetId === 'string' && !isMaskedValue(body.googleSheetId)) {
+    patch.googleSheetId = body.googleSheetId.trim();
+  }
+  if (typeof body.adminEmail === 'string') patch.adminEmail = body.adminEmail.trim();
+  if (typeof body.slackWebhook === 'string' && !isMaskedValue(body.slackWebhook)) {
+    patch.slackWebhook = body.slackWebhook.trim();
+  }
+  if (typeof body.resendApiKey === 'string' && !isMaskedValue(body.resendApiKey)) {
+    patch.resendApiKey = body.resendApiKey.trim();
+  }
+  if (typeof body.fromEmail === 'string') patch.fromEmail = body.fromEmail.trim();
+  if (body.dailyEmailCap !== undefined) patch.dailyEmailCap = Number(body.dailyEmailCap);
+
+  const saved = await saveSettings(patch as any);
+  if (!saved.ok) {
+    return res.status(500).json({ success: false, error: saved.error });
+  }
+
+  const masked = await maskedSettings();
+  res.json({ success: true, settings: masked });
+});
+
+// Live connectivity test — proves the stored credentials actually work without
+// ever echoing them back.
+app.post('/api/settings/test', requireAdminAuth, async (req, res) => {
+  const target = String(req.body?.target || '');
+  const resolved = await resolveSettings();
+  const results: Record<string, { ok: boolean; detail: string }> = {};
+
+  if (target === 'youtube' || target === 'all') {
+    if (!resolved.youtubeApiKey) {
+      results.youtube = { ok: false, detail: 'No YouTube API key configured.' };
+    } else {
+      try {
+        const r = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=id&chart=mostPopular&maxResults=1&key=${encodeURIComponent(resolved.youtubeApiKey)}`
+        );
+        const j: any = await r.json().catch(() => ({}));
+        results.youtube = r.ok
+          ? { ok: true, detail: 'YouTube Data API responded successfully.' }
+          : { ok: false, detail: j?.error?.message || `HTTP ${r.status}` };
+      } catch (err: any) {
+        results.youtube = { ok: false, detail: err?.message || 'network error' };
+      }
+    }
+  }
+
+  if (target === 'sheets' || target === 'all') {
+    const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+    if (!sa) {
+      results.sheets = { ok: false, detail: 'Service Account JSON missing or invalid.' };
+    } else if (!resolved.googleSheetId) {
+      results.sheets = { ok: false, detail: 'Google Sheet ID is not set.' };
+    } else {
+      try {
+        const meta = await getSpreadsheetMeta(sa, resolved.googleSheetId);
+        results.sheets = {
+          ok: true,
+          detail: `Connected as ${sa.client_email}. Tabs: ${meta.map((m) => m.title).join(', ') || '(none)'}.`,
+        };
+      } catch (err: any) {
+        results.sheets = { ok: false, detail: err?.message || 'Sheets call failed' };
+      }
+    }
+  }
+
+  if (target === 'gemini' || target === 'all') {
+    if (!resolved.geminiApiKeys.length) {
+      results.gemini = { ok: false, detail: 'No Gemini keys configured.' };
+    } else {
+      const km = new KeyManager(resolved.geminiApiKeys, 'Gemini');
+      const out = await km.run(async (key) => {
+        const r = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
+        );
+        if (!r.ok) throw httpError(r.status, `HTTP ${r.status}`);
+        return true;
+      });
+      results.gemini = out.ok
+        ? { ok: true, detail: `Key #${(out.keyIndex ?? 0) + 1} of ${km.size} responded.` }
+        : { ok: false, detail: out.error || 'all keys failed' };
+    }
+  }
+
+  if (target === 'groq' || target === 'all') {
+    if (!resolved.groqApiKeys.length) {
+      results.groq = { ok: false, detail: 'No Groq keys configured.' };
+    } else {
+      const km = new KeyManager(resolved.groqApiKeys, 'Groq');
+      const out = await km.run(async (key) => {
+        const r = await fetch('https://api.groq.com/openai/v1/models', {
+          headers: { Authorization: `Bearer ${key}` },
+        });
+        if (!r.ok) throw httpError(r.status, `HTTP ${r.status}`);
+        return true;
+      });
+      results.groq = out.ok
+        ? { ok: true, detail: `Key #${(out.keyIndex ?? 0) + 1} of ${km.size} responded.` }
+        : { ok: false, detail: out.error || 'all keys failed' };
+    }
+  }
+
+  res.json({ success: true, results });
+});
+
+/* ========================================================================== */
+/* AI Chat with tool calling                                                  */
+/* ========================================================================== */
+
+app.post('/api/chat', requireAdminAuth, async (req, res) => {
+  const { model, messages } = req.body || {};
+  const chosen: ChatModel = model === 'groq' ? 'groq' : 'gemini';
+
+  if (!Array.isArray(messages) || !messages.length) {
+    return res.status(400).json({ success: false, error: 'messages array is required.' });
+  }
+
+  const clean: ChatMessage[] = messages
+    .filter((m: any) => m && typeof m.content === 'string' && (m.role === 'user' || m.role === 'assistant'))
+    .slice(-20)
+    .map((m: any) => ({ role: m.role, content: m.content.slice(0, 8000) }));
+
+  if (!clean.length) {
+    return res.status(400).json({ success: false, error: 'No valid messages supplied.' });
+  }
+
+  const resolved = await resolveSettings();
+  const ctx: ToolContext = {
+    serviceAccount: parseServiceAccount(resolved.googleServiceAccountJson),
+    sheetId: resolved.googleSheetId,
+    youtubeApiKey: resolved.youtubeApiKey,
+  };
+
+  const result = await runChat(chosen, clean, ctx, resolved.geminiApiKeys, resolved.groqApiKeys);
+
+  if (!result.ok) {
+    return res.status(502).json({
+      success: false,
+      error: result.error || 'AI request failed.',
+      toolTrace: result.toolTrace,
+    });
+  }
+
+  res.json({
+    success: true,
+    reply: result.reply,
+    model: result.model,
+    toolTrace: result.toolTrace,
+    keyIndex: result.keyIndex,
+  });
+});
+
+// Exposes the canonical schema so the UI can render it without duplicating it.
+app.get('/api/schema', requireAdminAuth, (_req, res) => {
+  res.json({ success: true, schema: SCHEMA_PREVIEW });
+});
+
+/* ========================================================================== */
+/* Outreach engine                                                            */
+/* ========================================================================== */
+
+app.get('/api/outreach/queue', requireAdminAuth, async (_req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.json({
+      success: true,
+      configured: false,
+      queue: [],
+      sentToday: 0,
+      dailyCap: resolved.dailyEmailCap,
+      error: 'Google Sheet is not configured yet.',
+    });
+  }
+  try {
+    const queue = await readQueue(sa, resolved.googleSheetId);
+    const sentToday = await countSentToday(sa, resolved.googleSheetId);
+    res.json({
+      success: true,
+      configured: true,
+      queue,
+      sentToday,
+      dailyCap: Math.min(HARD_MAX_DAILY_EMAILS, resolved.dailyEmailCap),
+      minDelayMinutes: MIN_DELAY_MINUTES,
+      maxDelayMinutes: MAX_DELAY_MINUTES,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Could not read outreach queue.' });
+  }
+});
+
+// Lists clean, non-institutional creators from the Analytics tab, plus the
+// current queue state. This is what the approval UI renders.
+app.get('/api/outreach/leads', requireAdminAuth, async (_req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.json({ success: true, configured: false, leads: [], queue: [], sentToday: 0 });
+  }
+  try {
+    const analytics = await readSheetObjects(sa, resolved.googleSheetId, TABS.analytics);
+    const queue = await readQueue(sa, resolved.googleSheetId);
+    const queuedIds = new Set(queue.map((q) => q.channelId));
+
+    const leads = analytics
+      .filter((r) => String(r.Is_Institutional).toUpperCase() !== 'TRUE')
+      .map((r) => ({
+        channelId: r.Channel_ID || '',
+        channelName: r.Channel_Name || '',
+        channelUrl: r.Channel_URL || '',
+        subscribers: Number(r.Subscribers) || 0,
+        lastThreeTotalViews: Number(r.Last_3_Total_Views) || 0,
+        consistency: r.Consistency || '',
+        videos: [
+          { title: r.Last_3_Video_1_Title || '', views: Number(r.Last_3_Video_1_Views) || 0 },
+          { title: r.Last_3_Video_2_Title || '', views: Number(r.Last_3_Video_2_Views) || 0 },
+          { title: r.Last_3_Video_3_Title || '', views: Number(r.Last_3_Video_3_Views) || 0 },
+        ].filter((v) => v.title),
+        alreadyQueued: queuedIds.has(r.Channel_ID || ''),
+      }));
+
+    const sentToday = await countSentToday(sa, resolved.googleSheetId);
+    res.json({
+      success: true,
+      configured: true,
+      leads,
+      queue,
+      sentToday,
+      dailyCap: Math.min(HARD_MAX_DAILY_EMAILS, resolved.dailyEmailCap),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Could not read leads.' });
+  }
+});
+
+// Approve a single lead into the Outreach_Queue. Mirrors the AI tool so the UI
+// button and the model take exactly the same path.
+app.post('/api/outreach/approve', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.status(400).json({ success: false, error: 'Google Sheet is not configured yet.' });
+  }
+  const result = await executeTool(
+    'approve_outreach_lead',
+    {
+      channelId: req.body?.channelId,
+      channelName: req.body?.channelName,
+      email: req.body?.email,
+    },
+    { serviceAccount: sa, sheetId: resolved.googleSheetId, youtubeApiKey: resolved.youtubeApiKey }
+  );
+  if (!result.ok) {
+    return res.status(400).json({ success: false, error: (result.data as any)?.error || 'Approval failed.' });
+  }
+  res.json({ success: true, ...(result.data as any) });
+});
+
+// Drains one due email. Called by the UI (manual "run now") and by cron.
+app.post('/api/outreach/process', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.status(400).json({ success: false, error: 'Google Sheet is not configured yet.' });
+  }
+  try {
+    const result = await processOutreachQueue(sa, resolved.googleSheetId, {
+      resendApiKey: resolved.resendApiKey,
+      fromEmail: resolved.fromEmail,
+      dailyCap: resolved.dailyEmailCap,
+      dryRun: Boolean(req.body?.dryRun),
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Outreach processing failed.' });
+  }
+});
+
+// Cron entry point. Vercel Cron calls this with a shared secret header so it
+// cannot be triggered by an anonymous visitor.
+app.get('/api/cron/outreach', async (req, res) => {
+  const secret = (process.env.CRON_SECRET || '').trim();
+  if (secret) {
+    const provided = readHeaderString(req, 'authorization').replace(/^Bearer\s+/i, '');
+    if (!safeEqualText(provided, secret)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized cron call.' });
+    }
+  }
+
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.json({ success: true, processed: false, reason: 'Not configured.' });
+  }
+  try {
+    const result = await processOutreachQueue(sa, resolved.googleSheetId, {
+      resendApiKey: resolved.resendApiKey,
+      fromEmail: resolved.fromEmail,
+      dailyCap: resolved.dailyEmailCap,
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Cron outreach failed.' });
   }
 });
 

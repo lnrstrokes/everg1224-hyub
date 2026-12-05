@@ -1,0 +1,440 @@
+/**
+ * Secure settings store.
+ *
+ * Secrets entered in the Settings page are written here and NEVER returned to
+ * the browser in plaintext. Two layers protect them:
+ *
+ *   1. At rest: AES-256-GCM, keyed off app secrets. The ciphertext lives in a
+ *      Vercel KV/Upstash store when one is configured, otherwise on the local
+ *      filesystem (dev / self-host). Nothing is ever committed to the repo.
+ *   2. In transit to the client: only a masked projection (hasKey + last4) is
+ *      ever serialised. There is no route that returns a raw key.
+ *
+ * Env vars always win over stored values, so a deploy can override anything
+ * from the Vercel dashboard without touching the UI.
+ */
+
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+export interface StoredSettings {
+  youtubeApiKey: string;
+  geminiApiKeys: string[];
+  groqApiKeys: string[];
+  googleServiceAccountJson: string;
+  googleSheetId: string;
+  adminEmail: string;
+  slackWebhook: string;
+  /** Sending identity for the outreach engine. */
+  resendApiKey: string;
+  fromEmail: string;
+  /** Optional: override the 5/day cap. Never above HARD_MAX_DAILY_EMAILS. */
+  dailyEmailCap: number;
+  updatedAt: string | null;
+}
+
+export const HARD_MAX_DAILY_EMAILS = 5;
+
+const EMPTY: StoredSettings = {
+  youtubeApiKey: '',
+  geminiApiKeys: [],
+  groqApiKeys: [],
+  googleServiceAccountJson: '',
+  googleSheetId: '',
+  adminEmail: '',
+  slackWebhook: '',
+  resendApiKey: '',
+  fromEmail: '',
+  dailyEmailCap: HARD_MAX_DAILY_EMAILS,
+  updatedAt: null,
+};
+
+const KV_KEY = 'evergreen:settings:v1';
+const LOCAL_FILE = path.join(process.cwd(), '.data', 'settings.enc.json');
+
+/* -------------------------------------------------------------------------- */
+/* Crypto                                                                      */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Derives a stable 32-byte key. We accept either an explicit
+ * SETTINGS_ENCRYPTION_KEY (recommended for prod) or fall back to a
+ * deployment-stable secret. If neither exists we refuse to persist rather than
+ * silently storing plaintext.
+ */
+function deriveEncryptionKey(): Buffer | null {
+  const explicit = (process.env.SETTINGS_ENCRYPTION_KEY || '').trim();
+  if (explicit.length >= 32) {
+    return crypto.createHash('sha256').update(explicit, 'utf8').digest();
+  }
+  const fallback = [
+    process.env.ADMIN_SESSION_SECRET,
+    process.env.ADMIN_PASSWORD,
+    process.env.VERCEL_GIT_REPO_SLUG,
+    process.env.VERCEL_URL,
+  ]
+    .map((v) => (v || '').trim())
+    .filter(Boolean)
+    .join('|');
+
+  if (fallback.length < 16) return null;
+  return crypto.createHash('sha256').update(`evergreen-settings::${fallback}`, 'utf8').digest();
+}
+
+function encrypt(plaintext: string): { ok: true; payload: string } | { ok: false; error: string } {
+  const key = deriveEncryptionKey();
+  if (!key) {
+    return {
+      ok: false,
+      error:
+        'No encryption key available. Set SETTINGS_ENCRYPTION_KEY (32+ chars) in your Vercel environment so saved settings can be encrypted.',
+    };
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return { ok: true, payload: `v1.${iv.toString('base64')}.${tag.toString('base64')}.${ct.toString('base64')}` };
+}
+
+function decrypt(payload: string): string | null {
+  try {
+    const [version, ivB64, tagB64, ctB64] = payload.split('.');
+    if (version !== 'v1' || !ivB64 || !tagB64 || !ctB64) return null;
+    const key = deriveEncryptionKey();
+    if (!key) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    return Buffer.concat([decipher.update(Buffer.from(ctB64, 'base64')), decipher.final()]).toString('utf8');
+  } catch {
+    // Wrong key or tampered blob — treat as "no settings", never crash the API.
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persistence: Vercel KV / Upstash when present, else local file              */
+/* -------------------------------------------------------------------------- */
+
+function kvConfig(): { url: string; token: string } | null {
+  const url = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim();
+  const token = (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+  if (!url || !token) return null;
+  return { url: url.replace(/\/$/, ''), token };
+}
+
+async function kvGet(): Promise<string | null> {
+  const cfg = kvConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(KV_KEY)}`, {
+      headers: { Authorization: `Bearer ${cfg.token}` },
+    });
+    if (!res.ok) return null;
+    const json: any = await res.json();
+    return typeof json?.result === 'string' ? json.result : null;
+  } catch {
+    return null;
+  }
+}
+
+async function kvSet(value: string): Promise<boolean> {
+  const cfg = kvConfig();
+  if (!cfg) return false;
+  try {
+    const res = await fetch(`${cfg.url}/set/${encodeURIComponent(KV_KEY)}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'text/plain' },
+      body: value,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+function fileGet(): string | null {
+  try {
+    if (!fs.existsSync(LOCAL_FILE)) return null;
+    const raw = fs.readFileSync(LOCAL_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.blob === 'string' ? parsed.blob : null;
+  } catch {
+    return null;
+  }
+}
+
+function fileSet(value: string): boolean {
+  try {
+    fs.mkdirSync(path.dirname(LOCAL_FILE), { recursive: true });
+    fs.writeFileSync(LOCAL_FILE, JSON.stringify({ blob: value }), { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Where the secrets actually live — surfaced in the UI so behaviour is never a mystery. */
+export function storageBackend(): 'vercel-kv' | 'local-file' | 'unavailable' {
+  if (kvConfig()) return 'vercel-kv';
+  if (deriveEncryptionKey()) return 'local-file';
+  return 'unavailable';
+}
+
+/* -------------------------------------------------------------------------- */
+/* Read / write                                                                */
+/* -------------------------------------------------------------------------- */
+
+let memoryCache: StoredSettings | null = null;
+
+function parseSettings(raw: string | null): StoredSettings {
+  if (!raw) return { ...EMPTY };
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      ...EMPTY,
+      ...parsed,
+      geminiApiKeys: Array.isArray(parsed.geminiApiKeys) ? parsed.geminiApiKeys.filter(Boolean) : [],
+      groqApiKeys: Array.isArray(parsed.groqApiKeys) ? parsed.groqApiKeys.filter(Boolean) : [],
+      dailyEmailCap: Math.min(
+        HARD_MAX_DAILY_EMAILS,
+        Math.max(1, Number(parsed.dailyEmailCap) || HARD_MAX_DAILY_EMAILS)
+      ),
+    };
+  } catch {
+    return { ...EMPTY };
+  }
+}
+
+export async function loadSettings(): Promise<StoredSettings> {
+  if (memoryCache) return memoryCache;
+
+  let blob = await kvGet();
+  if (!blob) blob = fileGet();
+  if (!blob) {
+    memoryCache = { ...EMPTY };
+    return memoryCache;
+  }
+  const plaintext = decrypt(blob);
+  memoryCache = parseSettings(plaintext);
+  return memoryCache;
+}
+
+export async function saveSettings(
+  patch: Partial<StoredSettings>
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const current = await loadSettings();
+  const next: StoredSettings = {
+    ...current,
+    ...patch,
+    geminiApiKeys: patch.geminiApiKeys ?? current.geminiApiKeys,
+    groqApiKeys: patch.groqApiKeys ?? current.groqApiKeys,
+    dailyEmailCap: Math.min(
+      HARD_MAX_DAILY_EMAILS,
+      Math.max(1, Number(patch.dailyEmailCap ?? current.dailyEmailCap) || HARD_MAX_DAILY_EMAILS)
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const enc = encrypt(JSON.stringify(next));
+  if (!enc.ok) return { ok: false, error: enc.error };
+
+  const storedInKv = await kvSet(enc.payload);
+  if (!storedInKv && !fileSet(enc.payload)) {
+    return { ok: false, error: 'Could not persist settings to any storage backend.' };
+  }
+
+  memoryCache = next;
+  return { ok: true };
+}
+
+/** Test-only / admin helper: drop the in-process cache after a write from another isolate. */
+export function invalidateSettingsCache(): void {
+  memoryCache = null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Env precedence + masked projection                                          */
+/* -------------------------------------------------------------------------- */
+
+function envOr(envKey: string, stored: string): string {
+  return (process.env[envKey] || '').trim() || stored;
+}
+
+function splitEnvList(envKey: string): string[] {
+  return (process.env[envKey] || '')
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Final, resolved view of every secret — server-side only, never serialised. */
+export interface ResolvedSettings {
+  youtubeApiKey: string;
+  geminiApiKeys: string[];
+  groqApiKeys: string[];
+  googleServiceAccountJson: string;
+  googleSheetId: string;
+  adminEmail: string;
+  slackWebhook: string;
+  resendApiKey: string;
+  fromEmail: string;
+  dailyEmailCap: number;
+  sources: Record<string, 'env' | 'settings' | 'not-set'>;
+}
+
+export async function resolveSettings(): Promise<ResolvedSettings> {
+  const s = await loadSettings();
+
+  const youtubeApiKey = envOr('YOUTUBE_API_KEY', s.youtubeApiKey);
+  const envGemini = splitEnvList('GEMINI_API_KEYS');
+  const geminiApiKeys = envGemini.length ? envGemini : s.geminiApiKeys;
+  const envGroq = splitEnvList('GROQ_API_KEYS');
+  const groqApiKeys = envGroq.length ? envGroq : s.groqApiKeys;
+
+  return {
+    youtubeApiKey,
+    geminiApiKeys,
+    groqApiKeys,
+    googleServiceAccountJson: envOr('GOOGLE_SERVICE_ACCOUNT_JSON', s.googleServiceAccountJson),
+    googleSheetId: envOr('GOOGLE_SHEET_ID', s.googleSheetId),
+    adminEmail: envOr('ADMIN_EMAIL', s.adminEmail),
+    slackWebhook: envOr('SLACK_WEBHOOK_URL', s.slackWebhook),
+    resendApiKey: envOr('RESEND_API_KEY', s.resendApiKey),
+    fromEmail: envOr('FROM_EMAIL', s.fromEmail),
+    dailyEmailCap: s.dailyEmailCap,
+    sources: {
+      youtubeApiKey: (process.env.YOUTUBE_API_KEY || '').trim() ? 'env' : s.youtubeApiKey ? 'settings' : 'not-set',
+      geminiApiKeys: envGemini.length ? 'env' : s.geminiApiKeys.length ? 'settings' : 'not-set',
+      groqApiKeys: envGroq.length ? 'env' : s.groqApiKeys.length ? 'settings' : 'not-set',
+      googleServiceAccountJson: (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim()
+        ? 'env'
+        : s.googleServiceAccountJson
+          ? 'settings'
+          : 'not-set',
+      googleSheetId: (process.env.GOOGLE_SHEET_ID || '').trim()
+        ? 'env'
+        : s.googleSheetId
+          ? 'settings'
+          : 'not-set',
+      adminEmail: (process.env.ADMIN_EMAIL || '').trim() ? 'env' : s.adminEmail ? 'settings' : 'not-set',
+      slackWebhook: (process.env.SLACK_WEBHOOK_URL || '').trim()
+        ? 'env'
+        : s.slackWebhook
+          ? 'settings'
+          : 'not-set',
+      resendApiKey: (process.env.RESEND_API_KEY || '').trim() ? 'env' : s.resendApiKey ? 'settings' : 'not-set',
+      fromEmail: (process.env.FROM_EMAIL || '').trim() ? 'env' : s.fromEmail ? 'settings' : 'not-set',
+    },
+  };
+}
+
+export const MASK = '•••••';
+
+function maskValue(v: string): string {
+  if (!v) return '';
+  // Fixed-width mask; the last 4 help the user recognise which key is stored
+  // without ever revealing enough to use it.
+  return v.length > 8 ? `${MASK}${v.slice(-4)}` : MASK;
+}
+
+/** Safe-to-serialise projection of settings. Contains NO usable secret. */
+export interface MaskedSettings {
+  youtubeApiKey: string;
+  geminiApiKeys: string;
+  groqApiKeys: string;
+  googleServiceAccountJson: string;
+  googleSheetId: string;
+  adminEmail: string;
+  slackWebhook: string;
+  resendApiKey: string;
+  fromEmail: string;
+  dailyEmailCap: number;
+  updatedAt: string | null;
+  has: {
+    youtubeApiKey: boolean;
+    geminiApiKeys: boolean;
+    groqApiKeys: boolean;
+    googleServiceAccountJson: boolean;
+    googleSheetId: boolean;
+    adminEmail: boolean;
+    slackWebhook: boolean;
+    resendApiKey: boolean;
+    fromEmail: boolean;
+  };
+  counts: { geminiKeys: number; groqKeys: number };
+  sources: Record<string, 'env' | 'settings' | 'not-set'>;
+  storage: 'vercel-kv' | 'local-file' | 'unavailable';
+}
+
+/**
+ * Builds the client-safe projection.
+ *
+ * The service-account JSON is a whole credential file: even its last 4 chars
+ * would leak nothing useful, but a masked blob is meaningless anyway, so we
+ * report only presence plus the client_email so the user can confirm WHICH
+ * service account is loaded.
+ */
+export async function maskedSettings(): Promise<MaskedSettings> {
+  const r = await resolveSettings();
+  const stored = await loadSettings();
+
+  let serviceAccountEmail = '';
+  if (r.googleServiceAccountJson) {
+    try {
+      const parsed = JSON.parse(r.googleServiceAccountJson);
+      if (typeof parsed?.client_email === 'string') serviceAccountEmail = parsed.client_email;
+    } catch {
+      serviceAccountEmail = 'invalid-json';
+    }
+  }
+
+  return {
+    youtubeApiKey: maskValue(r.youtubeApiKey),
+    geminiApiKeys: r.geminiApiKeys.length ? r.geminiApiKeys.map(() => MASK).join('\n') : '',
+    groqApiKeys: r.groqApiKeys.length ? r.groqApiKeys.map(() => MASK).join('\n') : '',
+    googleServiceAccountJson: serviceAccountEmail ? `${MASK} (${serviceAccountEmail})` : '',
+    googleSheetId: r.googleSheetId ? maskValue(r.googleSheetId) : '',
+    adminEmail: r.adminEmail, // not a secret — shown so the user can verify digests land
+    slackWebhook: r.slackWebhook ? maskValue(r.slackWebhook) : '',
+    resendApiKey: r.resendApiKey ? maskValue(r.resendApiKey) : '',
+    fromEmail: r.fromEmail,
+    dailyEmailCap: r.dailyEmailCap,
+    updatedAt: stored.updatedAt,
+    has: {
+      youtubeApiKey: Boolean(r.youtubeApiKey),
+      geminiApiKeys: r.geminiApiKeys.length > 0,
+      groqApiKeys: r.groqApiKeys.length > 0,
+      googleServiceAccountJson: Boolean(r.googleServiceAccountJson),
+      googleSheetId: Boolean(r.googleSheetId),
+      adminEmail: Boolean(r.adminEmail),
+      slackWebhook: Boolean(r.slackWebhook),
+      resendApiKey: Boolean(r.resendApiKey),
+      fromEmail: Boolean(r.fromEmail),
+    },
+    counts: { geminiKeys: r.geminiApiKeys.length, groqKeys: r.groqApiKeys.length },
+    sources: r.sources,
+    storage: storageBackend(),
+  };
+}
+
+/**
+ * The UI shows masked values. If the user saves without editing a field we get
+ * the mask back — that must be interpreted as "leave unchanged", not as "set
+ * the literal string '•••••'".
+ */
+export function isMaskedValue(v: unknown): boolean {
+  return typeof v === 'string' && v.includes(MASK);
+}
+
+/** Parses a textarea where each line is one key, de-duplicating. */
+export function parseKeyLines(v: unknown): string[] | undefined {
+  if (typeof v !== 'string') return undefined;
+  if (isMaskedValue(v)) return undefined;
+  const keys = v
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return Array.from(new Set(keys));
+}

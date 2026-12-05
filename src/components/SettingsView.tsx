@@ -1,16 +1,8 @@
-import React, { useState } from 'react';
-import { AdminAuthStatus, ApiCredentialsConfig, CpmSettings, IntegrationStatus } from '../types';
-import {
-  DEFAULT_API_CREDENTIALS,
-  apiFetchJson,
-  clearAdminAuthToken,
-  loadStoredCredentials,
-  saveStoredCredentials,
-  setAdminAuthToken,
-} from '../utils/apiFetch';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AdminAuthStatus, CpmSettings, IntegrationStatus } from '../types';
+import { apiFetchJson, clearAdminAuthToken, setAdminAuthToken } from '../utils/apiFetch';
 import {
   Settings,
-  Sliders,
   Save,
   CheckCircle,
   ShieldCheck,
@@ -21,6 +13,11 @@ import {
   Trash2,
   Lock,
   RotateCcw,
+  AlertCircle,
+  Loader2,
+  Database,
+  Mail,
+  LogOut,
 } from 'lucide-react';
 
 interface SettingsViewProps {
@@ -35,10 +32,45 @@ interface SettingsViewProps {
   onResetToSetup?: () => void;
 }
 
+/** Shape returned by GET /api/settings — masked only, never a usable secret. */
+interface MaskedSettings {
+  youtubeApiKey: string;
+  geminiApiKeys: string;
+  groqApiKeys: string;
+  googleServiceAccountJson: string;
+  googleSheetId: string;
+  adminEmail: string;
+  slackWebhook: string;
+  resendApiKey: string;
+  fromEmail: string;
+  dailyEmailCap: number;
+  updatedAt: string | null;
+  has: Record<string, boolean>;
+  counts: { geminiKeys: number; groqKeys: number };
+  sources: Record<string, 'env' | 'settings' | 'not-set'>;
+  storage: 'vercel-kv' | 'local-file' | 'unavailable';
+}
+
+const MASK = '•••••';
+
+const EMPTY_FORM = {
+  youtubeApiKey: '',
+  geminiApiKeys: '',
+  groqApiKeys: '',
+  googleServiceAccountJson: '',
+  googleSheetId: '',
+  adminEmail: '',
+  slackWebhook: '',
+  resendApiKey: '',
+  fromEmail: '',
+  dailyEmailCap: 5,
+};
+
+type FormState = typeof EMPTY_FORM;
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   cpmSettings,
   onSaveCpm,
-  integrationStatus,
   onRefreshStatus,
   onNotify,
   authStatus,
@@ -53,66 +85,141 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [tier3Min, setTier3Min] = useState(cpmSettings.tier3Min);
   const [tier3Max, setTier3Max] = useState(cpmSettings.tier3Max);
 
-  const [creds, setCreds] = useState<ApiCredentialsConfig>(() => loadStoredCredentials());
+  const [form, setForm] = useState<FormState>({ ...EMPTY_FORM });
+  const [masked, setMasked] = useState<MaskedSettings | null>(null);
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [showSecrets, setShowSecrets] = useState(false);
-  const [verifying, setVerifying] = useState(false);
+  const [testing, setTesting] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; detail: string }>>({});
 
-  // Admin Password Change / Reset state
+  // Admin password state
   const [currentAdminPw, setCurrentAdminPw] = useState('');
   const [newAdminPw, setNewAdminPw] = useState('');
   const [confirmNewAdminPw, setConfirmNewAdminPw] = useState('');
   const [showAdminPasswords, setShowAdminPasswords] = useState(false);
   const [changingPw, setChangingPw] = useState(false);
-
   const [resetCurrentPw, setResetCurrentPw] = useState('');
   const [confirmClearReset, setConfirmClearReset] = useState(false);
   const [resettingPw, setResettingPw] = useState(false);
 
+  const loadSettings = useCallback(async () => {
+    setLoadingSettings(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/settings');
+      if (res.ok && data?.success && data.settings) {
+        const s: MaskedSettings = data.settings;
+        setMasked(s);
+        // Populate the form with the MASKED values. The backend treats a mask
+        // coming back as "unchanged", so an untouched field is never clobbered.
+        setForm({
+          youtubeApiKey: s.youtubeApiKey || '',
+          geminiApiKeys: s.geminiApiKeys || '',
+          groqApiKeys: s.groqApiKeys || '',
+          googleServiceAccountJson: s.googleServiceAccountJson || '',
+          googleSheetId: s.googleSheetId || '',
+          adminEmail: s.adminEmail || '',
+          slackWebhook: s.slackWebhook || '',
+          resendApiKey: s.resendApiKey || '',
+          fromEmail: s.fromEmail || '',
+          dailyEmailCap: s.dailyEmailCap || 5,
+        });
+      } else {
+        onNotify(data?.error || 'Could not load settings.', 'bad');
+      }
+    } catch {
+      onNotify('Could not reach the server to load settings.', 'bad');
+    } finally {
+      setLoadingSettings(false);
+    }
+  }, [onNotify]);
+
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify(form),
+      });
+      if (!res.ok || !data?.success) {
+        onNotify(data?.error || 'Could not save settings.', 'bad');
+        return;
+      }
+      setMasked(data.settings);
+      setForm((f) => ({
+        ...f,
+        youtubeApiKey: data.settings.youtubeApiKey || '',
+        geminiApiKeys: data.settings.geminiApiKeys || '',
+        groqApiKeys: data.settings.groqApiKeys || '',
+        googleServiceAccountJson: data.settings.googleServiceAccountJson || '',
+        googleSheetId: data.settings.googleSheetId || '',
+        slackWebhook: data.settings.slackWebhook || '',
+        resendApiKey: data.settings.resendApiKey || '',
+      }));
+      onNotify('Settings saved securely on the server.', 'good');
+      await onRefreshStatus();
+    } catch {
+      onNotify('Failed to reach server while saving settings.', 'bad');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleTest = async (target: string) => {
+    setTesting(target);
+    try {
+      const { res, data } = await apiFetchJson('/api/settings/test', {
+        method: 'POST',
+        body: JSON.stringify({ target }),
+      });
+      if (res.ok && data?.results) {
+        setTestResults((prev) => ({ ...prev, ...data.results }));
+        const allOk = Object.values(data.results).every((r: any) => r.ok);
+        onNotify(allOk ? 'Connection test passed.' : 'Connection test reported a problem.', allOk ? 'good' : 'bad');
+      } else {
+        onNotify(data?.error || 'Connection test failed.', 'bad');
+      }
+    } catch {
+      onNotify('Could not run the connection test.', 'bad');
+    } finally {
+      setTesting(null);
+    }
+  };
+
   const handleChangeAdminPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentAdminPw) {
-      onNotify('Enter your current Admin password.', 'bad');
-      return;
-    }
-    if (newAdminPw.length < 8) {
-      onNotify('New Admin password must be at least 8 characters long.', 'bad');
-      return;
-    }
-    if (newAdminPw !== confirmNewAdminPw) {
-      onNotify('New password confirmation does not match.', 'bad');
-      return;
-    }
+    if (!currentAdminPw) return onNotify('Enter your current Admin password.', 'bad');
+    if (newAdminPw.length < 8) return onNotify('New Admin password must be at least 8 characters.', 'bad');
+    if (newAdminPw !== confirmNewAdminPw) return onNotify('Password confirmation does not match.', 'bad');
 
     setChangingPw(true);
     try {
       const { res, data } = await apiFetchJson('/api/auth/change-password', {
         method: 'POST',
-        body: JSON.stringify({
-          currentPassword: currentAdminPw,
-          newPassword: newAdminPw,
-        }),
+        body: JSON.stringify({ currentPassword: currentAdminPw, newPassword: newAdminPw }),
       });
-
       if (!res.ok || !data?.success || !data?.token) {
         onNotify(data?.error || 'Could not update Admin password.', 'bad');
         return;
       }
-
       setAdminAuthToken(data.token);
-      if (onAuthTokenUpdated) {
-        onAuthTokenUpdated(data.token, {
-          configured: true,
-          source: data.source || 'claimed',
-          authenticated: true,
-        });
-      }
+      onAuthTokenUpdated?.(data.token, {
+        configured: true,
+        source: data.source || 'claimed',
+        authenticated: true,
+      });
       setCurrentAdminPw('');
       setNewAdminPw('');
       setConfirmNewAdminPw('');
       onNotify(
         data.envOverrideWarning
-          ? 'Admin password updated for this active server session. Update ADMIN_PASSWORD in Secrets to persist across restarts.'
-          : 'Admin password updated cleanly!',
+          ? 'Password updated for this session. Update ADMIN_PASSWORD in Vercel to persist across restarts.'
+          : 'Admin password updated.',
         'good'
       );
     } catch {
@@ -123,37 +230,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleResetToSetupClick = async () => {
-    if (!resetCurrentPw) {
-      onNotify('Enter your current Admin password to confirm reset.', 'bad');
-      return;
-    }
+    if (!resetCurrentPw) return onNotify('Enter your current Admin password to confirm reset.', 'bad');
     setResettingPw(true);
     try {
       const { res, data } = await apiFetchJson('/api/auth/reset-password', {
         method: 'POST',
-        body: JSON.stringify({
-          currentPassword: resetCurrentPw,
-          mode: 'clear_to_setup',
-        }),
+        body: JSON.stringify({ currentPassword: resetCurrentPw, mode: 'clear_to_setup' }),
       });
-
       if (!res.ok || !data?.success) {
         onNotify(data?.error || 'Could not reset Admin password.', 'bad');
         return;
       }
-
       setResetCurrentPw('');
       setConfirmClearReset(false);
       clearAdminAuthToken();
       onNotify('Admin password cleared. Returning to first-run setup...', 'info');
-      if (onResetToSetup) {
-        onResetToSetup();
-      }
+      onResetToSetup?.();
     } catch {
       onNotify('Failed to reach server while resetting password.', 'bad');
     } finally {
       setResettingPw(false);
     }
+  };
+
+  /**
+   * The lockout escape hatch. Clears the in-memory token, drops any legacy
+   * browser-stored credentials from older builds, and reloads to a clean lock
+   * screen. This is what breaks the "cookie lockout loop".
+   */
+  const handleClearSession = async () => {
+    try {
+      await apiFetchJson('/api/auth/lock', { method: 'POST' });
+    } catch {
+      /* offline is fine — we still clear locally */
+    }
+    clearAdminAuthToken();
+    try {
+      localStorage.removeItem('evergreen_api_credentials_v1');
+      sessionStorage.clear();
+    } catch {
+      /* storage may be unavailable in private mode */
+    }
+    onNotify('Session cleared. Reloading to the lock screen...', 'info');
+    setTimeout(() => window.location.reload(), 400);
   };
 
   const handleSaveCpmClick = () => {
@@ -167,445 +286,468 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
-  const handleSaveAndVerifyKeys = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setVerifying(true);
-    try {
-      saveStoredCredentials(creds);
-      await onRefreshStatus();
-      onNotify('API keys saved and verified with backend proxy!', 'good');
-    } catch {
-      onNotify('Keys saved locally, but status check failed.', 'bad');
-    } finally {
-      setVerifying(false);
-    }
+  const field = (
+    key: keyof FormState,
+    label: string,
+    opts: { placeholder?: string; textarea?: boolean; rows?: number; hint?: string; type?: string } = {}
+  ) => {
+    const isMasked = typeof form[key] === 'string' && (form[key] as string).includes(MASK);
+    const value = form[key] as string;
+    return (
+      <div>
+        <label className="block text-xs font-semibold text-slate-300 mb-1.5">{label}</label>
+        {opts.textarea ? (
+          <textarea
+            value={value}
+            onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+            rows={opts.rows || 4}
+            placeholder={opts.placeholder}
+            spellCheck={false}
+            className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60 focus:border-blue-500"
+          />
+        ) : (
+          <input
+            type={opts.type || 'text'}
+            value={value}
+            onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))}
+            placeholder={opts.placeholder}
+            spellCheck={false}
+            autoComplete="off"
+            className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60 focus:border-blue-500"
+          />
+        )}
+        {isMasked && (
+          <p className="mt-1 text-[11px] text-emerald-400 flex items-center gap-1">
+            <CheckCircle className="w-3 h-3" /> Saved. Leave as-is to keep it, or type a new value to replace it.
+          </p>
+        )}
+        {opts.hint && !isMasked && <p className="mt-1 text-[11px] text-slate-500">{opts.hint}</p>}
+      </div>
+    );
   };
 
-  const handleClearKeys = async () => {
-    const empty = { ...DEFAULT_API_CREDENTIALS };
-    setCreds(empty);
-    saveStoredCredentials(empty);
-    await onRefreshStatus();
-    onNotify('Cleared custom UI API keys; reverting to server environment variables.', 'info');
+  const sourceBadge = (key: string) => {
+    const src = masked?.sources?.[key];
+    if (!src || src === 'not-set') return null;
+    return (
+      <span
+        className={`ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+          src === 'env' ? 'bg-indigo-500/20 text-indigo-300' : 'bg-emerald-500/20 text-emerald-300'
+        }`}
+      >
+        {src === 'env' ? 'ENV' : 'SAVED'}
+      </span>
+    );
   };
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Settings className="w-5 h-5 text-slate-300" />
-            <h2 className="text-lg sm:text-xl font-bold text-white">Engine Settings, Admin Lock &amp; CPM Benchmarks</h2>
-          </div>
-          <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Manage your PWA Admin password, API key failover pool (YouTube, Partner YouTube, Gemini, Tavily), and regional CPM rates.
-          </p>
-        </div>
-        {onLockApp && (
-          <button
-            type="button"
-            onClick={onLockApp}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-semibold transition-all shrink-0"
-          >
-            <Lock className="w-3.5 h-3.5 text-blue-400" />
-            <span>Lock PWA Now</span>
-          </button>
-        )}
-      </div>
-
-      {/* Admin Password & Security Gate */}
-      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Lock className="w-5 h-5 text-blue-400" />
-              <h3 className="text-base font-bold text-white">Admin Password &amp; PWA Lock Security</h3>
-              <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                {authStatus?.source === 'env'
-                  ? 'Server Environment Secret'
-                  : authStatus?.source === 'override'
-                  ? 'Runtime Override Active'
-                  : 'Server Scrypt Claimed'}
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Session tokens stay strictly in memory and expire on lock or page refresh. Change or reset your Admin password below.
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6">
+        <div className="flex items-start gap-3">
+          <Settings className="w-5 h-5 text-slate-300 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <h2 className="text-lg sm:text-xl font-bold text-white">Settings &amp; Secure Credentials</h2>
+            <p className="text-xs sm:text-sm text-slate-400 mt-1 leading-relaxed">
+              Keys are encrypted on the server and never sent back to this browser. Saved values show as{' '}
+              <span className="font-mono text-slate-300">{MASK}</span>.
             </p>
           </div>
+        </div>
 
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-800/80 text-slate-300">
+            <Database className="w-3 h-3" />
+            Storage: {masked?.storage === 'vercel-kv' ? 'Vercel KV' : masked?.storage === 'local-file' ? 'Encrypted file' : 'Not configured'}
+          </span>
+          {masked?.updatedAt && (
+            <span className="px-2 py-1 rounded-md bg-slate-800/80 text-slate-400">
+              Updated {new Date(masked.updatedAt).toLocaleString()}
+            </span>
+          )}
           <button
             type="button"
-            onClick={() => setShowAdminPasswords(!showAdminPasswords)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 hover:text-white shrink-0"
+            onClick={loadSettings}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
           >
-            {showAdminPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            <span>{showAdminPasswords ? 'Hide Passwords' : 'Show Passwords'}</span>
+            <RefreshCw className={`w-3 h-3 ${loadingSettings ? 'animate-spin' : ''}`} /> Reload
+          </button>
+        </div>
+      </div>
+
+      {/* Credentials form */}
+      <form onSubmit={handleSaveSettings} className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 text-blue-400" />
+            <h3 className="text-sm sm:text-base font-bold text-white">API Keys &amp; Integrations</h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSecrets((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition-colors"
+          >
+            {showSecrets ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            {showSecrets ? 'Hide' : 'Show'}
           </button>
         </div>
 
-        <form onSubmit={handleChangeAdminPassword} className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-300 block">Current Admin Password</label>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              YouTube API Key {sourceBadge('youtubeApiKey')}
+            </label>
+            <input
+              type={showSecrets ? 'text' : 'password'}
+              value={form.youtubeApiKey}
+              onChange={(e) => setForm((f) => ({ ...f, youtubeApiKey: e.target.value }))}
+              placeholder="AIza..."
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">YouTube Data API v3 — used for the last-3-uploads scan.</p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              Google Sheet ID {sourceBadge('googleSheetId')}
+            </label>
+            <input
+              type="text"
+              value={form.googleSheetId}
+              onChange={(e) => setForm((f) => ({ ...f, googleSheetId: e.target.value }))}
+              placeholder="1AbC... (from the sheet URL)"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">The long id between /d/ and /edit in the sheet URL.</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              Gemini API Keys {sourceBadge('geminiApiKeys')}
+              {masked?.counts?.geminiKeys ? (
+                <span className="ml-2 text-[10px] text-slate-500">{masked.counts.geminiKeys} key(s)</span>
+              ) : null}
+            </label>
+            <textarea
+              value={form.geminiApiKeys}
+              onChange={(e) => setForm((f) => ({ ...f, geminiApiKeys: e.target.value }))}
+              rows={4}
+              placeholder={'One key per line\nAIza...\nAIza...'}
+              spellCheck={false}
+              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">One per line. Rotated automatically on 429/500.</p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              Groq API Keys {sourceBadge('groqApiKeys')}
+              {masked?.counts?.groqKeys ? (
+                <span className="ml-2 text-[10px] text-slate-500">{masked.counts.groqKeys} key(s)</span>
+              ) : null}
+            </label>
+            <textarea
+              value={form.groqApiKeys}
+              onChange={(e) => setForm((f) => ({ ...f, groqApiKeys: e.target.value }))}
+              rows={4}
+              placeholder={'One key per line\ngsk_...\ngsk_...'}
+              spellCheck={false}
+              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">One per line. Used by the Lead Auditor.</p>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+            Google Service Account JSON {sourceBadge('googleServiceAccountJson')}
+          </label>
+          <textarea
+            value={form.googleServiceAccountJson}
+            onChange={(e) => setForm((f) => ({ ...f, googleServiceAccountJson: e.target.value }))}
+            rows={5}
+            placeholder='{ "type": "service_account", "client_email": "...", "private_key": "-----BEGIN PRIVATE KEY-----\n..." }'
+            spellCheck={false}
+            className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+          />
+          <p className="mt-1 text-[11px] text-slate-500">
+            Paste the whole JSON file. Share the Sheet with its <span className="font-mono">client_email</span> as Editor.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              <Mail className="w-3 h-3 inline mr-1" />
+              Admin Email (digests)
+            </label>
+            <input
+              type="email"
+              value={form.adminEmail}
+              onChange={(e) => setForm((f) => ({ ...f, adminEmail: e.target.value }))}
+              placeholder="you@example.com"
+              autoComplete="off"
+              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              Slack Webhook <span className="text-slate-500 font-normal">(optional)</span>
+            </label>
+            <input
+              type={showSecrets ? 'text' : 'password'}
+              value={form.slackWebhook}
+              onChange={(e) => setForm((f) => ({ ...f, slackWebhook: e.target.value }))}
+              placeholder="https://hooks.slack.com/services/..."
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+          </div>
+        </div>
+
+        {/* Outreach sending */}
+        <div className="pt-4 border-t border-slate-800 space-y-4">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <h4 className="text-sm font-bold text-white">Outreach Sending</h4>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="lg:col-span-1">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Resend API Key {sourceBadge('resendApiKey')}
+              </label>
+              <input
+                type={showSecrets ? 'text' : 'password'}
+                value={form.resendApiKey}
+                onChange={(e) => setForm((f) => ({ ...f, resendApiKey: e.target.value }))}
+                placeholder="re_..."
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">From Email</label>
+              <input
+                type="email"
+                value={form.fromEmail}
+                onChange={(e) => setForm((f) => ({ ...f, fromEmail: e.target.value }))}
+                placeholder="partnerships@yourdomain.com"
+                autoComplete="off"
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Daily Email Cap</label>
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={form.dailyEmailCap}
+                onChange={(e) => setForm((f) => ({ ...f, dailyEmailCap: Number(e.target.value) }))}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">Hard maximum is 5 per day.</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
+          <button
+            type="submit"
+            disabled={savingSettings}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-semibold transition-colors"
+          >
+            {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            {savingSettings ? 'Saving...' : 'Save Settings'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleTest('all')}
+            disabled={testing !== null}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-sm font-semibold transition-colors"
+          >
+            {testing === 'all' ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+            Test All Connections
+          </button>
+        </div>
+
+        {Object.keys(testResults).length > 0 && (
+          <div className="space-y-1.5 pt-2">
+            {Object.entries(testResults).map(([k, v]) => (
+              <div
+                key={k}
+                className={`flex items-start gap-2 text-xs px-3 py-2 rounded-lg border ${
+                  v.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-red-500/10 border-red-500/30 text-red-300'
+                }`}
+              >
+                {v.ok ? <CheckCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                <span className="font-semibold capitalize">{k}:</span>
+                <span className="break-words min-w-0">{v.detail}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </form>
+
+      {/* CPM Benchmarks */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
+        <h3 className="text-sm sm:text-base font-bold text-white">CPM Valuation Benchmarks</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {[
+            { label: 'Tier 1', min: tier1Min, max: tier1Max, setMin: setTier1Min, setMax: setTier1Max },
+            { label: 'Tier 2', min: tier2Min, max: tier2Max, setMin: setTier2Min, setMax: setTier2Max },
+            { label: 'Tier 3', min: tier3Min, max: tier3Max, setMin: setTier3Min, setMax: setTier3Max },
+          ].map((t) => (
+            <div key={t.label}>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">{t.label} CPM (USD)</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  value={t.min}
+                  onChange={(e) => t.setMin(Number(e.target.value))}
+                  className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-2 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+                />
+                <span className="text-slate-500 text-xs">–</span>
+                <input
+                  type="number"
+                  value={t.max}
+                  onChange={(e) => t.setMax(Number(e.target.value))}
+                  className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-2 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={handleSaveCpmClick}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"
+        >
+          <Save className="w-3.5 h-3.5" /> Save CPM Benchmarks
+        </button>
+      </div>
+
+      {/* Session / Auth */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-amber-400" />
+          <h3 className="text-sm sm:text-base font-bold text-white">Session &amp; Admin Access</h3>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <button
+            type="button"
+            onClick={handleClearSession}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold transition-colors"
+          >
+            <LogOut className="w-4 h-4" /> Clear Session &amp; Relogin
+          </button>
+          {onLockApp && (
+            <button
+              type="button"
+              onClick={onLockApp}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold transition-colors"
+            >
+              <Lock className="w-4 h-4" /> Lock App
+            </button>
+          )}
+        </div>
+        <p className="text-[11px] text-slate-500">
+          Use this if the app keeps returning you to the lock screen. It clears the local session and any
+          credentials stored by older versions of this app.
+        </p>
+
+        <div className="pt-4 border-t border-slate-800 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-slate-300">Change Admin Password</h4>
+            <button
+              type="button"
+              onClick={() => setShowAdminPasswords((v) => !v)}
+              className="text-[11px] text-slate-400 hover:text-slate-200"
+            >
+              {showAdminPasswords ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          <form onSubmit={handleChangeAdminPassword} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
               type={showAdminPasswords ? 'text' : 'password'}
               value={currentAdminPw}
               onChange={(e) => setCurrentAdminPw(e.target.value)}
               placeholder="Current password"
               autoComplete="current-password"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              className="bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
             />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-300 block">New Admin Password</label>
             <input
               type={showAdminPasswords ? 'text' : 'password'}
               value={newAdminPw}
               onChange={(e) => setNewAdminPw(e.target.value)}
-              placeholder="Min 8 characters"
+              placeholder="New password (8+)"
               autoComplete="new-password"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              className="bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
             />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-300 block">Confirm New Password</label>
             <input
               type={showAdminPasswords ? 'text' : 'password'}
               value={confirmNewAdminPw}
               onChange={(e) => setConfirmNewAdminPw(e.target.value)}
-              placeholder="Repeat new password"
+              placeholder="Confirm new password"
               autoComplete="new-password"
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
+              className="bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
             />
-          </div>
-
-          <button
-            type="submit"
-            disabled={changingPw}
-            className="flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{changingPw ? 'Updating...' : 'Change Password'}</span>
-          </button>
-        </form>
-
-        {/* Reset to First-Run Setup or Secret Notice */}
-        <div className="pt-3 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          {authStatus?.source === 'env' || authStatus?.source === 'override' ? (
-            <p className="text-xs text-slate-400">
-              Your lock is backed by the <code className="text-slate-300">ADMIN_PASSWORD</code> environment Secret. Changing it above overrides the running instance immediately; update Secrets to persist across restarts.
-            </p>
-          ) : !confirmClearReset ? (
-            <>
-              <p className="text-xs text-slate-400">
-                Need to wipe the claimed Admin password and re-run initial setup?
-              </p>
-              <button
-                type="button"
-                onClick={() => setConfirmClearReset(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-semibold transition-all shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset Admin Password</span>
-              </button>
-            </>
-          ) : (
-            <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
-              <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2.5">
-                <span className="text-xs font-semibold text-amber-200">
-                  Confirm current password to clear lock &amp; re-enter setup:
-                </span>
-                <input
-                  type={showAdminPasswords ? 'text' : 'password'}
-                  value={resetCurrentPw}
-                  onChange={(e) => setResetCurrentPw(e.target.value)}
-                  placeholder="Current Admin password"
-                  className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
-                />
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmClearReset(false);
-                    setResetCurrentPw('');
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={resettingPw}
-                  onClick={handleResetToSetupClick}
-                  className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold disabled:opacity-50"
-                >
-                  {resettingPw ? 'Resetting...' : 'Confirm Reset'}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* API Keys & Partner YouTube Quota Manager */}
-      <form
-        onSubmit={handleSaveAndVerifyKeys}
-        className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-5 h-5 text-blue-400" />
-              <h3 className="text-base font-bold text-white">API Credentials &amp; Partner YouTube Key Failover</h3>
-            </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Requests are proxied securely through <code className="text-slate-300">/api/*</code>. If your Primary YouTube key hits daily quota or isn&apos;t set in Vercel, searches automatically use your Partner YouTube API Key.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowSecrets(!showSecrets)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 hover:text-white shrink-0"
-          >
-            {showSecrets ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            <span>{showSecrets ? 'Hide Keys' : 'Reveal Keys'}</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Primary YouTube API Key */}
-          <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-bold text-white uppercase tracking-wider">Primary YouTube Data API v3</label>
-              <span
-                className={`text-[11px] font-semibold flex items-center gap-1 ${
-                  integrationStatus.youtube ? 'text-emerald-400' : 'text-amber-300'
-                }`}
-              >
-                <CheckCircle className="w-3 h-3" />
-                {integrationStatus.youtube ? `Active (${integrationStatus.youtubeSource || 'Ready'})` : 'Not Configured'}
-              </span>
-            </div>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={creds.youtubeKey}
-              onChange={(e) => setCreds((c) => ({ ...c, youtubeKey: e.target.value }))}
-              placeholder="AIzaSy... (or leave blank to use Server Env)"
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
-
-          {/* Partner YouTube API Key */}
-          <div className="p-4 rounded-xl bg-slate-950/60 border border-emerald-500/30 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-bold text-emerald-300 uppercase tracking-wider">
-                Partner YouTube Data API v3 (2nd Key)
-              </label>
-              <span
-                className={`text-[11px] font-semibold flex items-center gap-1 ${
-                  integrationStatus.youtubePartner ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                <CheckCircle className="w-3 h-3" />
-                {integrationStatus.youtubePartner
-                  ? `Active (${integrationStatus.youtubePartnerSource || 'Ready'})`
-                  : 'Optional Failover'}
-              </span>
-            </div>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={creds.youtubePartnerKey}
-              onChange={(e) => setCreds((c) => ({ ...c, youtubePartnerKey: e.target.value }))}
-              placeholder="Partner AIzaSy... key for extra quota & failover"
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-            />
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-0.5">
-              <input
-                type="checkbox"
-                checked={creds.preferPartnerYoutube}
-                onChange={(e) => setCreds((c) => ({ ...c, preferPartnerYoutube: e.target.checked }))}
-                className="rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
-              />
-              <span>Prioritize Partner YouTube API Key before Primary Key</span>
-            </label>
-          </div>
-
-          {/* Gemini AI Key */}
-          <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-bold text-white uppercase tracking-wider">Gemini AI API Key</label>
-              <span
-                className={`text-[11px] font-semibold flex items-center gap-1 ${
-                  integrationStatus.gemini ? 'text-emerald-400' : 'text-rose-400'
-                }`}
-              >
-                <CheckCircle className="w-3 h-3" />
-                {integrationStatus.gemini ? `Active (${integrationStatus.geminiSource || 'Ready'})` : 'Not Configured'}
-              </span>
-            </div>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={creds.geminiKey}
-              onChange={(e) => setCreds((c) => ({ ...c, geminiKey: e.target.value }))}
-              placeholder="AIza... (or leave blank if set in Server Secrets)"
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
-
-          {/* Tavily OSINT Key */}
-          <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-bold text-white uppercase tracking-wider">Tavily Search Key (Optional)</label>
-              <span
-                className={`text-[11px] font-semibold flex items-center gap-1 ${
-                  integrationStatus.tavily ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                <CheckCircle className="w-3 h-3" />
-                {integrationStatus.tavily ? `Active (${integrationStatus.tavilySource || 'Ready'})` : 'Google Grounded Fallback'}
-              </span>
-            </div>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={creds.tavilyKey}
-              onChange={(e) => setCreds((c) => ({ ...c, tavilyKey: e.target.value }))}
-              placeholder="tvly-... (optional email OSINT accelerator)"
-              className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Saved locally in your browser &amp; forwarded safely via headers to your server routes.</span>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleClearKeys}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold transition-all"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Custom Keys</span>
-            </button>
-
             <button
               type="submit"
-              disabled={verifying}
-              className="flex items-center gap-2 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-all disabled:opacity-50"
+              disabled={changingPw}
+              className="sm:col-span-3 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${verifying ? 'animate-spin' : ''}`} />
-              <span>{verifying ? 'Verifying...' : 'Save & Verify Keys'}</span>
+              {changingPw ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+              Update Password
+            </button>
+          </form>
+        </div>
+
+        <div className="pt-4 border-t border-slate-800 space-y-3">
+          <h4 className="text-xs font-bold text-slate-300">Reset to First-Run Setup</h4>
+          <p className="text-[11px] text-slate-500">
+            Only works when ADMIN_PASSWORD is not set in Vercel. Otherwise update it there.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type={showAdminPasswords ? 'text' : 'password'}
+              value={resetCurrentPw}
+              onChange={(e) => setResetCurrentPw(e.target.value)}
+              placeholder="Current password"
+              autoComplete="current-password"
+              className="flex-1 bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+            />
+            <button
+              type="button"
+              onClick={handleResetToSetupClick}
+              disabled={resettingPw || !confirmClearReset}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-red-600/80 hover:bg-red-600 disabled:opacity-40 text-white text-xs font-semibold transition-colors"
+            >
+              {resettingPw ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+              Reset
             </button>
           </div>
-        </div>
-      </form>
-
-      {/* CPM Rate Benchmarks */}
-      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-6">
-        <div className="flex items-center gap-2">
-          <Sliders className="w-5 h-5 text-blue-400" />
-          <h3 className="text-base font-bold text-white">Regional CPM Valuation Benchmarks</h3>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="p-5 rounded-xl bg-slate-950/50 border border-slate-800 space-y-4">
-            <div>
-              <div className="font-bold text-white text-base">Tier 1 Markets</div>
-              <div className="text-xs text-blue-400 mt-0.5">${tier1Min} – ${tier1Max} CPM</div>
-              <div className="text-[11px] text-slate-400 mt-1">United States, United Kingdom, Canada, Australia</div>
-            </div>
-            <div className="space-y-2">
-              <label className="text-xs text-slate-400 font-medium">Min / Max CPM ($)</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  step="0.5"
-                  value={tier1Min}
-                  onChange={(e) => setTier1Min(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
-                />
-                <input
-                  type="number"
-                  step="0.5"
-                  value={tier1Max}
-                  onChange={(e) => setTier1Max(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="p-5 rounded-xl bg-slate-950/50 border border-slate-800 space-y-4">
-            <div>
-              <div className="font-bold text-white text-base">Tier 2 Markets</div>
-              <div className="text-xs text-purple-400 mt-0.5">${tier2Min} – ${tier2Max} CPM</div>
-              <div className="text-[11px] text-slate-400 mt-1">European Union, Japan, South Korea, Singapore</div>
-            </div>
-            <div className="space-y-2">
-              <label className="text-xs text-slate-400 font-medium">Min / Max CPM ($)</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  step="0.5"
-                  value={tier2Min}
-                  onChange={(e) => setTier2Min(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
-                />
-                <input
-                  type="number"
-                  step="0.5"
-                  value={tier2Max}
-                  onChange={(e) => setTier2Max(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="p-5 rounded-xl bg-slate-950/50 border border-slate-800 space-y-4">
-            <div>
-              <div className="font-bold text-white text-base">Tier 3 Markets</div>
-              <div className="text-xs text-amber-400 mt-0.5">${tier3Min} – ${tier3Max} CPM</div>
-              <div className="text-[11px] text-slate-400 mt-1">India, Bangladesh, Pakistan, Global Emerging</div>
-            </div>
-            <div className="space-y-2">
-              <label className="text-xs text-slate-400 font-medium">Min / Max CPM ($)</label>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  step="0.1"
-                  value={tier3Min}
-                  onChange={(e) => setTier3Min(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
-                />
-                <input
-                  type="number"
-                  step="0.1"
-                  value={tier3Max}
-                  onChange={(e) => setTier3Max(Number(e.target.value))}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex justify-end pt-2">
-          <button
-            type="button"
-            onClick={handleSaveCpmClick}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition-all"
-          >
-            <Save className="w-4 h-4" />
-            <span>Save CPM Benchmarks</span>
-          </button>
+          <label className="flex items-center gap-2 text-[11px] text-slate-400">
+            <input
+              type="checkbox"
+              checked={confirmClearReset}
+              onChange={(e) => setConfirmClearReset(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-900"
+            />
+            I understand this clears the Admin password.
+          </label>
         </div>
       </div>
     </div>

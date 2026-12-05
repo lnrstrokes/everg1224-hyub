@@ -1,4 +1,15 @@
-export type TabType = 'dashboard' | 'leads' | 'mentions' | 'market' | 'queue' | 'strategy' | 'ai' | 'reports' | 'outreach' | 'settings';
+export type TabType =
+  | 'dashboard'
+  | 'leads'
+  | 'mentions'
+  | 'market'
+  | 'queue'
+  | 'strategy'
+  | 'ai'
+  | 'reports'
+  | 'outreach'
+  | 'approve'
+  | 'settings';
 export type ViewMode = 'table' | 'cards';
 export type DateWindow = 'all' | '30d' | '60d' | '90d' | 'older_90d';
 

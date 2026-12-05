@@ -12,7 +12,8 @@ import {
   Send,
   Settings,
   Download,
-  Lock
+  Lock,
+  CheckCircle2
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -44,6 +45,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'ai', label: 'AI Command', icon: <Cpu className="w-4 h-4" /> },
     { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4" /> },
     { id: 'outreach', label: 'Outreach', icon: <Send className="w-4 h-4" />, badge: outreachCount },
+    { id: 'approve', label: 'Approve Leads', icon: <CheckCircle2 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
 
