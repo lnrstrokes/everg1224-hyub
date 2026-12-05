@@ -2,7 +2,7 @@
  * API fetch helper.
  *
  * SECURITY: this file no longer stores or transmits API keys from the browser.
- * Keys live encrypted on the server (see api/settings.ts) and are read there at
+ * Keys live encrypted on the server (see lib/settings.ts) and are read there at
  * runtime. The only credential this module holds is the short-lived Admin
  * bearer token, kept strictly in memory — never localStorage, never
  * sessionStorage, so a shared device cannot leak it.

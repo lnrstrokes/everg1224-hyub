@@ -1,7 +1,7 @@
 /**
  * Institutional detection, shared by the UI.
  *
- * This mirrors api/youtube-pipeline.ts so the browser and the server agree on
+ * This mirrors lib/youtube-pipeline.ts so the browser and the server agree on
  * what "institutional" means. Kept as a small pure module (no imports) so it
  * can be used in any component without pulling in the backend.
  */

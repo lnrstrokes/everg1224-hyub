@@ -9,19 +9,19 @@ import {
   parseKeyLines,
   resolveSettings,
   saveSettings,
-} from './settings.js';
-import { KeyManager, httpError } from './key-manager.js';
-import { getSpreadsheetMeta, parseServiceAccount } from './google-sheets.js';
-import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from './ai-chat.js';
-import { TABS, executeTool, type ToolContext } from './ai-tools.js';
-import { readSheetObjects } from './google-sheets.js';
+} from '../lib/settings.js';
+import { KeyManager, httpError } from '../lib/key-manager.js';
+import { getSpreadsheetMeta, parseServiceAccount } from '../lib/google-sheets.js';
+import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from '../lib/ai-chat.js';
+import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
+import { readSheetObjects } from '../lib/google-sheets.js';
 import {
   MAX_DELAY_MINUTES,
   MIN_DELAY_MINUTES,
   countSentToday,
   processOutreachQueue,
   readQueue,
-} from './outreach.js';
+} from '../lib/outreach.js';
 
 try {
   dotenv.config();
