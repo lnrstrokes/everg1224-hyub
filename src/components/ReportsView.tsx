@@ -368,7 +368,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
           >
             <option value="full_market">Full Market Briefing</option>
-            <option value="untapped_evergreen">Clean Videos Within Monetized Channels</option>
+            <option value="untapped_evergreen">Clean Videos (Monetized &amp; Untapped Channels)</option>
             <option value="competitor_spend">Competitor Commercial Activity Audit</option>
           </select>
 
@@ -787,7 +787,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {savedReports.length < 2 ? (
               <div className="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center space-y-3">
                 <p className="text-xs sm:text-sm text-slate-300">
-                  Save at least 2 reports (e.g., <strong>Competitor Commercial Activity Audit</strong> and <strong>Clean Videos Within Monetized Channels</strong>), or click <strong>Build &amp; Compare Dual Reports</strong> above to generate both automatically from your current session.
+                  Save at least 2 reports (e.g., <strong>Competitor Commercial Activity Audit</strong> and <strong>Clean Videos (Monetized &amp; Untapped Channels)</strong>), or click <strong>Build &amp; Compare Dual Reports</strong> above to generate both automatically from your current session.
                 </p>
               </div>
             ) : (
@@ -808,7 +808,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-emerald-300">Report 2 · Clean Videos Within Monetized Channels</label>
+                  <label className="text-xs font-semibold text-emerald-300">Report 2 · Clean Videos (Monetized &amp; Untapped)</label>
                   <select
                     value={report2?.id || ''}
                     onChange={(e) => setCompareReport2Id(e.target.value)}

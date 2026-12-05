@@ -4,6 +4,7 @@ import { preloadedNichePacks } from '../data/mockData';
 import {
   computeDualProductComparison,
   normalizeSignalType,
+  isCommercialSignal,
   TEXT_ONLY_CLEAN_DISCLAIMER,
 } from '../utils/intelligence';
 import {
@@ -50,11 +51,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const emailPct = leads.length ? Math.round((emailFoundCount / leads.length) * 100) : 0;
 
   const dualComparison = useMemo(() => {
-    const adSpend = mentions.filter(
-      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+    const adSpend = mentions.filter((m) =>
+      isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)
     );
     const untapped = mentions.filter(
-      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored'
     );
     return computeDualProductComparison(adSpend, untapped, leads);
   }, [mentions, leads]);
@@ -71,7 +72,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Find High-Traffic Clean Videos Across AI-Adjacent Verticals Before Competitors Saturate Them.
           </h1>
           <p className="mt-2.5 text-sm sm:text-base text-slate-300 max-w-3xl leading-relaxed">
-            AI brands can acquire attention in unsaturated verticals (Real Estate, Finance, Education, Productivity, Design) at lower CPM than saturated AI-niche videos—using mutually exclusive signal auditing.
+            AI brands can acquire attention in unsaturated verticals (Real Estate, Finance, Education, Productivity, Design) across less saturated placement inventory than saturated AI-niche videos—using mutually exclusive signal auditing.
           </p>
         </div>
       </div>
@@ -134,13 +135,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-xs font-semibold text-emerald-400">Product 02 · Clean Videos Within Monetized Channels</div>
+                  <div className="text-xs font-semibold text-emerald-400">
+                    Product 02 · Clean Videos ({dualComparison.cleanInMonetizedVideos} monetized ch · {dualComparison.cleanInUntappedVideos} untapped ch)
+                  </div>
                   <h2 className="text-lg font-bold text-white mt-0.5">Cross-Niche Discovery &amp; Clean Slots</h2>
                 </div>
                 <Compass className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
               </div>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Surface high-traffic clean videos with audience overlap for AI buyers. {TEXT_ONLY_CLEAN_DISCLAIMER}
+                Surface high-traffic clean videos with audience overlap for AI buyers, split across monetized and untapped channels. {TEXT_ONLY_CLEAN_DISCLAIMER}
               </p>
             </div>
 

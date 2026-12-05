@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Mention, SavedReport } from '../types';
+import { normalizeSignalType } from '../utils/intelligence';
 import {
   VisualTemplateId,
   VisualAspectRatio,
@@ -108,18 +109,29 @@ export const ReportVisualStudio: React.FC<ReportVisualStudioProps> = ({ report, 
       return `Competitor commercial activity breakdown from "${effectiveReport.title}" (${effectiveReport.videosCount} audited videos) — mutually exclusive signals (sponsored_video > ad_read > affiliate > Clean Video). ${disclaimer}`;
     }
     if (effectiveMention) {
-      const isClean = !effectiveMention.hasAdsOrMonetization || effectiveMention.type === 'unsponsored';
-      return isClean
-        ? `${effectiveMention.channelName} recorded ${(effectiveMention.viewCount || 0).toLocaleString()} snapshot views on "${
-            effectiveMention.videoTitle
-          }" with zero detected text signals. Text-based signals only; visual/verbal placements not detected. (youtube.com/watch?v=${
-            effectiveMention.videoId
-          }). ${disclaimer}`
-        : `${effectiveMention.channelName} (${(effectiveMention.viewCount || 0).toLocaleString()} snapshot views): detected ${
-            effectiveMention.type
-          } signal (${effectiveMention.brand}${
-            effectiveMention.code ? ` · code ${effectiveMention.code}` : ''
-          }) (youtube.com/watch?v=${effectiveMention.videoId}). ${disclaimer}`;
+      const sig = normalizeSignalType(
+        effectiveMention.type,
+        effectiveMention.hasAdsOrMonetization,
+        effectiveMention.snippet,
+        effectiveMention.brand
+      );
+      if (sig === 'unsponsored') {
+        return `${effectiveMention.channelName} recorded ${(effectiveMention.viewCount || 0).toLocaleString()} snapshot views on "${
+          effectiveMention.videoTitle
+        }" with zero detected text signals. Text-based signals only; visual/verbal placements not detected. (youtube.com/watch?v=${
+          effectiveMention.videoId
+        }). ${disclaimer}`;
+      }
+      if (sig === 'donation') {
+        return `${effectiveMention.channelName} (${(effectiveMention.viewCount || 0).toLocaleString()} snapshot views): creator donation/tip link detected (non-commercial support link) (youtube.com/watch?v=${
+          effectiveMention.videoId
+        }). ${disclaimer}`;
+      }
+      return `${effectiveMention.channelName} (${(effectiveMention.viewCount || 0).toLocaleString()} snapshot views): detected ${sig} signal (${
+        effectiveMention.brand
+      }${effectiveMention.code ? ` · code ${effectiveMention.code}` : ''}) (youtube.com/watch?v=${
+        effectiveMention.videoId
+      }). ${disclaimer}`;
     }
     return `${marketInsight.oneLineCaption} ${disclaimer}`;
   }, [template, marketInsight, effectiveReport, effectiveMention]);
@@ -333,11 +345,20 @@ export const ReportVisualStudio: React.FC<ReportVisualStudioProps> = ({ report, 
               onChange={(e) => setSelectedMentionId(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
             >
-              {(effectiveReport.mentions || []).map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.channelName} ({(m.viewCount || 0).toLocaleString()} views) — {m.hasAdsOrMonetization ? m.brand : 'No Links'}
-                </option>
-              ))}
+              {(effectiveReport.mentions || []).map((m) => {
+                const sig = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+                const sigLabel =
+                  sig === 'unsponsored'
+                    ? 'Clean Video'
+                    : sig === 'donation'
+                    ? 'Donation Link'
+                    : m.brand;
+                return (
+                  <option key={m.id} value={m.id}>
+                    {m.channelName} ({(m.viewCount || 0).toLocaleString()} views) — {sigLabel}
+                  </option>
+                );
+              })}
             </select>
           </div>
         ) : (
@@ -366,7 +387,7 @@ export const ReportVisualStudio: React.FC<ReportVisualStudioProps> = ({ report, 
               onChange={(e) => setIncludeWatermark(e.target.checked)}
               className="rounded border-slate-700 bg-slate-900 text-blue-500"
             />
-            <span>Bottom-right creator watermark (#475569)</span>
+            <span>Bottom-right watermark · EVERGREEN INTEL ENGINE (#64748B)</span>
           </label>
         </div>
       </div>
@@ -476,12 +497,9 @@ export const ReportVisualStudio: React.FC<ReportVisualStudioProps> = ({ report, 
           </button>
         </div>
 
-        {qaPackage.sanitizationAudit.requiresManualReviewWarning && (
-          <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-xs text-amber-200 font-semibold">
-            Data requires manual verification before outreach — Brand extraction precision is{' '}
-            {qaPackage.sanitizationAudit.precisionPct}% (&lt;80% threshold).
-          </div>
-        )}
+        <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-xs text-amber-200 font-semibold">
+          {qaPackage.sanitizationAudit.precisionStatus}
+        </div>
 
         {showQaPanel && (
           <div className="space-y-3 pt-2 border-t border-slate-800/80 text-xs">

@@ -5,6 +5,7 @@ import {
   detectAgencyNetworks,
   calculateVelocityRatio,
   detectCrossNicheArbitrage,
+  isBrandOwnedAiChannel,
   TEXT_ONLY_CLEAN_DISCLAIMER,
   AgencyNetwork,
 } from '../utils/intelligence';
@@ -125,7 +126,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   const untappedTopLeads = useMemo(
     () =>
       [...filtered]
-        .filter((l) => !l.hasAdsOrMonetization)
+        .filter((l) => !l.hasAdsOrMonetization && !isBrandOwnedAiChannel(l.channelName))
         .sort((a, b) => b.dailyViews - a.dailyViews)
         .slice(0, 6),
     [filtered]
@@ -441,6 +442,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-white"
             >
               <option value="">All Ratios</option>
+              <option value="Early Launch (<7d)">Early Launch (&lt;7d)</option>
               <option value="Viral / Rising">Viral / Rising</option>
               <option value="Healthy">Healthy</option>
               <option value="Declining">Declining</option>
@@ -629,9 +631,15 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                         <div className="text-xs text-slate-400">
                           {lead.subscribers > 0 ? `${lead.subscribers.toLocaleString()} subs` : 'Unknown Subs'}
                         </div>
-                        <span className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${velInfo.badgeClass}`}>
+                        <span
+                          title={velInfo.guardrailNote}
+                          className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${velInfo.badgeClass}`}
+                        >
                           <Flame className="w-2.5 h-2.5" /> {velInfo.label} ({velInfo.ratioDisplay})
                         </span>
+                        {velInfo.guardrailNote && (
+                          <div className="text-[10px] text-amber-300 mt-0.5">{velInfo.guardrailNote}</div>
+                        )}
                       </td>
                       <td className="py-4 px-4">
                         <div className={`font-medium text-xs ${lead.hasAdsOrMonetization ? 'text-slate-200' : 'text-emerald-300'}`}>

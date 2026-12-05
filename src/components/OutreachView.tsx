@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Lead, Mention, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
 import { apiFetchJson } from '../utils/apiFetch';
-import { normalizeSignalType, TEXT_ONLY_CLEAN_DISCLAIMER } from '../utils/intelligence';
+import { normalizeSignalType, isCommercialSignal, isBrandOwnedAiChannel, TEXT_ONLY_CLEAN_DISCLAIMER } from '../utils/intelligence';
 import {
   Send,
   Copy,
@@ -88,10 +88,12 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
     });
 
     const untappedVideos = scopedByDateCat.filter(
-      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+      (m) =>
+        normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored' &&
+        !isBrandOwnedAiChannel(m.channelName)
     );
-    const sponsoredVideos = scopedByDateCat.filter(
-      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+    const sponsoredVideos = scopedByDateCat.filter((m) =>
+      isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)
     );
 
     const targetList = inventoryScope === 'untapped' ? untappedVideos : scopedByDateCat;

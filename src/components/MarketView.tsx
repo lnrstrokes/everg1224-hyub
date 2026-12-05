@@ -8,6 +8,7 @@ import {
   computeDualProductComparison,
   computeBrandSanitizationAudit,
   normalizeSignalType,
+  isCommercialSignal,
   TEXT_ONLY_CLEAN_DISCLAIMER,
   ChannelOpportunityRow,
   OpportunitySegment,
@@ -92,11 +93,11 @@ export const MarketView: React.FC<MarketViewProps> = ({
     [mentions, dateWindow, categoryFilter]
   );
 
-  const paidMentions = dateFilteredMentions.filter(
-    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+  const paidMentions = dateFilteredMentions.filter((m) =>
+    isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)
   );
   const untappedVideos = dateFilteredMentions.filter(
-    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored'
   );
   const untappedViews = untappedVideos.reduce((acc, m) => acc + (m.viewCount || 0), 0);
   const totalSponsoredViews = paidMentions.reduce((acc, m) => acc + (m.viewCount || 0), 0);
@@ -109,7 +110,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
     () =>
       computeDualProductComparison(paidMentions, untappedVideos, leads, {
         product1Label: 'Competitor Commercial Activity (Paid & Affiliate)',
-        product2Label: 'Clean Videos Within Monetized Channels',
+        product2Label: 'Clean Videos (Monetized & Untapped Channels)',
       }),
     [paidMentions, untappedVideos, leads]
   );
@@ -132,7 +133,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
 
   const brandLeaderboard = useMemo(() => {
     const filteredForTable = adTypeFilter
-      ? dateFilteredMentions.filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === adTypeFilter)
+      ? dateFilteredMentions.filter(
+          (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === adTypeFilter
+        )
       : dateFilteredMentions;
     const clusters = clusterMentionsByBrand(filteredForTable);
     if (sortBy === 'mentions') {
@@ -306,7 +309,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                   <Layers className="w-4 h-4 text-emerald-400" /> Creator Advertising Opportunity Map
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Channel-level comparison matching Competitor Commercial Activity (paid + affiliate signals) against Clean Videos Within Monetized Channels ({TEXT_ONLY_CLEAN_DISCLAIMER}).
+                  Channel-level comparison matching Competitor Commercial Activity (paid + affiliate signals) against Clean Videos ({dualComparison.cleanInMonetizedVideos} within monetized channels · {dualComparison.cleanInUntappedVideos} on untapped channels). {TEXT_ONLY_CLEAN_DISCLAIMER}
                 </p>
               </div>
 
@@ -623,7 +626,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                       <div className="h-2.5 w-full bg-[#16203A] border border-[#334155] rounded-full overflow-hidden">
                         <div
                           className={`h-full rounded-full ${item.colorClass}`}
-                          style={{ width: `${Math.max(4, item.sharePct)}%` }}
+                          style={{ width: `${item.sharePct > 0 ? Math.max(2, item.sharePct) : 0}%` }}
                         />
                       </div>
                     </button>
@@ -633,19 +636,17 @@ export const MarketView: React.FC<MarketViewProps> = ({
             </div>
           )}
 
-          {/* Brand Sanitization Precision Banner */}
+          {/* Brand Sanitization Audit Banner */}
           <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 text-slate-200">
               <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
               <span>
-                <strong className="text-white">Brand Extraction Audit:</strong> {sanitizationAudit.summaryLine}
+                <strong className="text-white">Data QA Log (Brand Extraction):</strong> {sanitizationAudit.summaryLine}
               </span>
             </div>
-            {sanitizationAudit.requiresManualReviewWarning && (
-              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold shrink-0">
-                Data requires manual verification before outreach.
-              </span>
-            )}
+            <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold shrink-0">
+              {sanitizationAudit.precisionStatus}
+            </span>
           </div>
 
           {/* Expandable Brand Clustering Leaderboard */}

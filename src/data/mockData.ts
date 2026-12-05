@@ -43,7 +43,7 @@ export const defaultStrategyPacks: StrategyPack[] = [
     durationDays: 3,
     isActive: true,
     description:
-      'Acquire high-traffic clean videos in Real Estate and Finance verticals where AI brands reach buyers at lower CPM than saturated AI-niche channels.',
+      'Acquire high-traffic clean videos in Real Estate and Finance verticals where AI brands reach buyers across less saturated placement inventory than AI-niche channels.',
   },
   {
     id: 'strat_2',

@@ -26,7 +26,7 @@ import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { apiFetchJson } from './utils/apiFetch';
-import { ChannelOpportunityRow, normalizeSignalType } from './utils/intelligence';
+import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
@@ -676,9 +676,11 @@ export default function App() {
       const matchDate = matchesDateWindow(m.daysSincePublished, params.dateWindow);
       const matchCat = params.category && params.category !== 'All Categories' ? m.category === params.category : true;
       if (!matchDate || !matchCat) return false;
-      const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+      const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
       if (params.reportType === 'untapped_evergreen') return signal === 'unsponsored';
-      if (params.reportType === 'competitor_spend') return signal !== 'unsponsored';
+      if (params.reportType === 'competitor_spend') {
+        return isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+      }
       return true;
     });
 
@@ -701,16 +703,16 @@ export default function App() {
       return matchDate && matchCat;
     });
 
-    const adMentions = scopedMentions.filter(
-      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+    const adMentions = scopedMentions.filter((m) =>
+      isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)
     );
     const untappedMentions = scopedMentions.filter(
-      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored'
     );
 
     if (adMentions.length === 0 || untappedMentions.length === 0) {
       showToast(
-        'Dual comparison requires both sponsored videos and untapped videos in the selected category/date range.',
+        'Dual comparison requires both commercial signal videos and clean videos in the selected category/date range.',
         'info'
       );
       return;
@@ -732,7 +734,7 @@ export default function App() {
     });
 
     const untappedReportId = await saveCustomSubsetReport({
-      title: `${baseName} — Report 2: Clean Videos Within Monetized Channels`,
+      title: `${baseName} — Report 2: Clean Videos (Monetized & Untapped Channels)`,
       reportType: 'untapped_evergreen',
       category: baseName,
       subLeads: untappedLeads,

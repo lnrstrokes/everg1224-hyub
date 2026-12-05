@@ -5,8 +5,11 @@ import { apiFetchJson } from '../utils/apiFetch';
 import {
   clusterMentionsByBrand,
   normalizeSignalType,
+  isCommercialSignal,
+  isBrandOwnedAiChannel,
   detectCrossNicheArbitrage,
   sanitizePromoCode,
+  EARLY_LAUNCH_GUARDRAIL,
   TEXT_ONLY_CLEAN_DISCLAIMER,
 } from '../utils/intelligence';
 import {
@@ -76,16 +79,16 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
   }, [initialMode]);
 
   const categories = Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[];
-  const sponsoredCount = mentions.filter(
-    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+  const sponsoredCount = mentions.filter((m) =>
+    isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)
   ).length;
   const untappedCount = mentions.filter(
-    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored'
   ).length;
 
   let filtered = mentions.filter((m) => {
     const q = searchTerm.toLowerCase();
-    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
     const matchSearch =
       m.brand.toLowerCase().includes(q) ||
       m.channelName.toLowerCase().includes(q) ||
@@ -97,7 +100,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
       monetizationMode === 'all'
         ? true
         : monetizationMode === 'sponsored'
-        ? signal !== 'unsponsored'
+        ? signal === 'sponsored_video' || signal === 'ad_read' || signal === 'affiliate'
         : signal === 'unsponsored';
 
     const matchDate = matchesDateWindow(m.daysSincePublished, dateWindow);
@@ -140,7 +143,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
 
   const selectAllUntappedHighTraffic = () => {
     const untappedIds = filtered
-      .filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored')
+      .filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored')
       .map((m) => m.id);
     setSelectedIds(new Set(untappedIds));
   };
@@ -351,6 +354,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
             <option value="sponsored_video">sponsored_video</option>
             <option value="ad_read">ad_read</option>
             <option value="affiliate">affiliate</option>
+            <option value="donation">donation (Non-Commercial)</option>
             <option value="unsponsored">Clean Video (unsponsored)</option>
           </select>
 
@@ -533,9 +537,16 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
         <div className="space-y-4">
           {filtered.map((m) => {
             const isSelected = selectedIds.has(m.id);
-            const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+            const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
             const isClean = signal === 'unsponsored';
-            const typeLabel = isClean ? 'Clean Video (Text-Only)' : signal;
+            const isDonation = signal === 'donation';
+            const isVendorChannel = isBrandOwnedAiChannel(m.channelName);
+            const isEarlyLaunch = typeof m.daysSincePublished === 'number' && m.daysSincePublished > 0 && m.daysSincePublished < 7;
+            const typeLabel = isClean
+              ? 'Clean Video (Text-Only)'
+              : isDonation
+              ? 'Creator Donation / Tip Link (Non-Commercial)'
+              : signal;
             const crossNiche = detectCrossNicheArbitrage(m.category || '', m.videoTitle);
             const validCode = sanitizePromoCode(m.code);
             const exactWatchUrl =
@@ -604,6 +615,8 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                             className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
                               isClean
                                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : isDonation
+                                ? 'bg-slate-700/40 text-slate-300 border-slate-600'
                                 : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
                             }`}
                           >
@@ -619,7 +632,20 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                               <Clock className="w-3 h-3" /> @ {m.timestampFormatted}
                             </a>
                           )}
-                          {isClean && crossNiche.isCrossNiche && (
+                          {isClean && isVendorChannel && (
+                            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Vendor Channel (Excluded from Placement Pitch)
+                            </span>
+                          )}
+                          {isEarlyLaunch && (
+                            <span
+                              title={EARLY_LAUNCH_GUARDRAIL}
+                              className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                            >
+                              {EARLY_LAUNCH_GUARDRAIL}
+                            </span>
+                          )}
+                          {isClean && !isVendorChannel && crossNiche.isCrossNiche && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                               <Gem className="w-3 h-3" /> Cross-Niche ({crossNiche.vertical})
                             </span>

@@ -47,7 +47,7 @@ export interface Mention {
   timestampSeconds: number;
   timestampFormatted: string;
   hasExplicitTimestamp?: boolean;
-  type: 'sponsored_video' | 'ad_read' | 'affiliate' | 'product_placement' | 'co_branding' | 'unsponsored';
+  type: 'sponsored_video' | 'ad_read' | 'affiliate' | 'donation' | 'product_placement' | 'co_branding' | 'unsponsored';
   code: string | null;
   snippet: string;
   location: string;
