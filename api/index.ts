@@ -3177,11 +3177,17 @@ app.post('/api/outreach/process', requireAdminAuth, async (req, res) => {
 // cannot be triggered by an anonymous visitor.
 app.get('/api/cron/outreach', async (req, res) => {
   const secret = (process.env.CRON_SECRET || '').trim();
-  if (secret) {
-    const provided = readHeaderString(req, 'authorization').replace(/^Bearer\s+/i, '');
-    if (!safeEqualText(provided, secret)) {
-      return res.status(401).json({ success: false, error: 'Unauthorized cron call.' });
-    }
+  // Fail CLOSED. If CRON_SECRET is not configured the endpoint must refuse to
+  // run, otherwise any anonymous visitor could trigger real outreach emails.
+  if (!secret) {
+    return res.status(503).json({
+      success: false,
+      error: 'CRON_SECRET is not configured; the outreach cron is disabled.',
+    });
+  }
+  const provided = readHeaderString(req, 'authorization').replace(/^Bearer\s+/i, '');
+  if (!safeEqualText(provided, secret)) {
+    return res.status(401).json({ success: false, error: 'Unauthorized cron call.' });
   }
 
   const resolved = await resolveSettings();
