@@ -34,8 +34,28 @@ const app = express();
 app.use(express.json({ limit: '6mb' }));
 
 // --- Server-Side Admin Authentication & Password Lock ---
+/**
+ * Signing key for Admin bearer tokens.
+ *
+ * A random per-instance key made every token invalid on the next lambda
+ * instance: the client got a 401, cleared the token and dropped the user back on
+ * the lock screen mid-action ("pressed enter, was logged out"). The fallback is
+ * therefore derived from deployment-stable values, so all instances agree.
+ * Prefer setting ADMIN_SESSION_SECRET explicitly.
+ */
+function deriveAdminSessionSecret(): string {
+  const stable = [
+    (process.env.ADMIN_PASSWORD || '').trim(),
+    (process.env.ADMIN_RESET_CODE || '').trim(),
+    (process.env.VERCEL_PROJECT_ID || '').trim(),
+    (process.env.VERCEL_GIT_REPO_SLUG || '').trim(),
+    'evergreen-admin-session-v1',
+  ].join('|');
+  return crypto.createHash('sha256').update(stable, 'utf8').digest('hex');
+}
+
 const ADMIN_SESSION_SECRET =
-  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+  (process.env.ADMIN_SESSION_SECRET || '').trim() || deriveAdminSessionSecret();
 const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 5;
 const AUTH_WINDOW_MS = 5 * 60 * 1000;
