@@ -68,11 +68,14 @@ function deriveEncryptionKey(): Buffer | null {
   if (explicit.length >= 32) {
     return crypto.createHash('sha256').update(explicit, 'utf8').digest();
   }
+  // NOTE: only deployment-STABLE values belong here. VERCEL_URL is the URL of
+  // this specific deployment and changes on every push, so including it rotated
+  // the key each deploy and made previously saved settings undecryptable.
   const fallback = [
     process.env.ADMIN_SESSION_SECRET,
     process.env.ADMIN_PASSWORD,
+    process.env.VERCEL_PROJECT_ID,
     process.env.VERCEL_GIT_REPO_SLUG,
-    process.env.VERCEL_URL,
   ]
     .map((v) => (v || '').trim())
     .filter(Boolean)
