@@ -832,6 +832,301 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   return chunks;
 }
 
+// --- Last-three-uploads analysis -------------------------------------------
+// Every scanned channel gets its three most recent uploads pulled and measured.
+// This is a *signal*, never a filter: a channel with one viral video and two
+// quiet ones still appears in the results, it just scores lower on consistency.
+//
+// Quota cost per channel: 1 unit (playlistItems.list) + 1 unit (videos.list).
+// The channel's uploads playlist id comes from the channels.list call we
+// already make, so no extra request is needed for discovery.
+
+export interface LastThreeVideo {
+  videoId: string;
+  title: string;
+  url: string;
+  publishedAt: string | null;
+  daysSincePublished: number | null;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  engagementRatePct: number | null;
+  fetchedAtUtc: string;
+  source: string;
+}
+
+export interface LastThreeUploads {
+  status: 'ok' | 'insufficient' | 'unavailable';
+  reason: string | null;
+  requested: number;
+  returned: number;
+  videos: LastThreeVideo[];
+  totalViews: number | null;
+  medianViews: number | null;
+  meanViews: number | null;
+  /** Share of the 3-video view total held by the single biggest video (0-100). */
+  topVideoSharePct: number | null;
+  /** How many of the returned videos clear the "meaningful reach" bar. */
+  videosAboveThreshold: number;
+  thresholdViews: number | null;
+  /** Advisory label. Never used to exclude a channel. */
+  consistency: 'consistent' | 'mixed' | 'single_video_dependent' | 'insufficient_data';
+  consistencyNote: string;
+  /** Bounded score adjustment, -6 .. +6. */
+  scoreAdjustment: number;
+  fetchedAtUtc: string;
+  source: string;
+}
+
+const LAST_THREE_COUNT = 3;
+// A video "carries" the channel when it reaches at least 25% of the channel's
+// MEAN view count across the sampled uploads. The mean (not the median) is used
+// deliberately: with only three samples the median is the middle video, so a
+// channel with one 1M-view video and two 500-view videos would have a median of
+// 500 and every video would clear the bar. The mean is pulled up by the outlier,
+// which is exactly the case this signal exists to catch.
+const LAST_THREE_THRESHOLD_RATIO = 0.25;
+// Independent guard: if one video holds more than this share of sampled views,
+// the channel is single-video dependent regardless of the threshold count.
+const LAST_THREE_TOP_SHARE_CEILING_PCT = 70;
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+export function analyzeLastThreeUploads(
+  videos: LastThreeVideo[],
+  requested = LAST_THREE_COUNT
+): LastThreeUploads {
+  const fetchedAtUtc = new Date().toISOString();
+  const source = 'YouTube Data API v3 · playlistItems.list + videos.list';
+
+  const withViews = videos.filter((v) => typeof v.views === 'number' && v.views !== null);
+  const viewValues = withViews.map((v) => v.views as number);
+
+  if (videos.length === 0) {
+    return {
+      status: 'unavailable',
+      reason: 'No public uploads returned for this channel (empty uploads playlist, or the channel hides its uploads).',
+      requested,
+      returned: 0,
+      videos: [],
+      totalViews: null,
+      medianViews: null,
+      meanViews: null,
+      topVideoSharePct: null,
+      videosAboveThreshold: 0,
+      thresholdViews: null,
+      consistency: 'insufficient_data',
+      consistencyNote: 'No uploads available — consistency cannot be assessed. Channel is not penalised for this.',
+      scoreAdjustment: 0,
+      fetchedAtUtc,
+      source,
+    };
+  }
+
+  if (viewValues.length === 0) {
+    return {
+      status: 'insufficient',
+      reason: 'Uploads were found but view counts were withheld by the API (hidden statistics).',
+      requested,
+      returned: videos.length,
+      videos,
+      totalViews: null,
+      medianViews: null,
+      meanViews: null,
+      topVideoSharePct: null,
+      videosAboveThreshold: 0,
+      thresholdViews: null,
+      consistency: 'insufficient_data',
+      consistencyNote: 'View counts unavailable — consistency cannot be assessed. Channel is not penalised for this.',
+      scoreAdjustment: 0,
+      fetchedAtUtc,
+      source,
+    };
+  }
+
+  const totalViews = viewValues.reduce((s, v) => s + v, 0);
+  const med = median(viewValues);
+  const mean = Math.round(totalViews / viewValues.length);
+  const maxViews = Math.max(...viewValues);
+  const topVideoSharePct = totalViews > 0 ? Number(((maxViews / totalViews) * 100).toFixed(1)) : null;
+  const thresholdViews = Math.round(mean * LAST_THREE_THRESHOLD_RATIO);
+  const videosAboveThreshold = viewValues.filter((v) => v >= thresholdViews).length;
+  const topShareTooHigh =
+    topVideoSharePct !== null && topVideoSharePct > LAST_THREE_TOP_SHARE_CEILING_PCT;
+
+  let consistency: LastThreeUploads['consistency'];
+  let consistencyNote: string;
+  let scoreAdjustment = 0;
+
+  if (videos.length < requested) {
+    consistency = 'insufficient_data';
+    consistencyNote = `Only ${videos.length} of ${requested} recent uploads available — sample too small to judge consistency. No score adjustment applied.`;
+    scoreAdjustment = 0;
+  } else if (topShareTooHigh) {
+    consistency = 'single_video_dependent';
+    consistencyNote = `One video holds ${topVideoSharePct}% of the ${totalViews.toLocaleString()} views across the last ${videos.length} uploads (ceiling ${LAST_THREE_TOP_SHARE_CEILING_PCT}%). Visibility rests on a single video.`;
+    scoreAdjustment = -6;
+  } else if (videosAboveThreshold >= 3) {
+    consistency = 'consistent';
+    consistencyNote = `All ${videos.length} recent uploads cleared ${thresholdViews.toLocaleString()} views (25% of the ${mean.toLocaleString()}-view mean). Engagement is not resting on one video.`;
+    scoreAdjustment = 6;
+  } else if (videosAboveThreshold === 2) {
+    consistency = 'mixed';
+    consistencyNote = `2 of ${videos.length} recent uploads cleared ${thresholdViews.toLocaleString()} views. Reach is broad but uneven.`;
+    scoreAdjustment = 2;
+  } else {
+    consistency = 'single_video_dependent';
+    consistencyNote = `Only ${videosAboveThreshold} of ${videos.length} recent uploads cleared ${thresholdViews.toLocaleString()} views; the top video holds ${topVideoSharePct}% of sampled views. Visibility may rest on a single video.`;
+    scoreAdjustment = -6;
+  }
+
+  return {
+    status: videos.length < requested ? 'insufficient' : 'ok',
+    reason:
+      videos.length < requested
+        ? `Channel has only ${videos.length} public upload(s); ${requested} were requested.`
+        : null,
+    requested,
+    returned: videos.length,
+    videos,
+    totalViews,
+    medianViews: med,
+    meanViews: mean,
+    topVideoSharePct,
+    videosAboveThreshold,
+    thresholdViews,
+    consistency,
+    consistencyNote,
+    scoreAdjustment,
+    fetchedAtUtc,
+    source,
+  };
+}
+
+async function fetchLastThreeUploadsForChannels(
+  channelIds: string[],
+  uploadsPlaylistByChannel: Map<string, string>,
+  keys: Array<{ label: string; key: string }>,
+  maxChannels = 25
+): Promise<Map<string, LastThreeUploads>> {
+  const result = new Map<string, LastThreeUploads>();
+  const targets = channelIds.slice(0, maxChannels);
+
+  for (const channelId of targets) {
+    const playlistId = uploadsPlaylistByChannel.get(channelId);
+    if (!playlistId) {
+      result.set(
+        channelId,
+        analyzeLastThreeUploads([], LAST_THREE_COUNT)
+      );
+      continue;
+    }
+
+    try {
+      const plParams = new URLSearchParams({
+        part: 'snippet,contentDetails',
+        playlistId,
+        maxResults: String(LAST_THREE_COUNT),
+      });
+      const plRes = await fetchYouTubeWithFailover(
+        'https://www.googleapis.com/youtube/v3/playlistItems',
+        plParams,
+        keys
+      );
+      rateLimits.youtube.current += 1;
+
+      if (!plRes.ok) {
+        result.set(channelId, {
+          ...analyzeLastThreeUploads([], LAST_THREE_COUNT),
+          reason: `Uploads playlist unavailable: ${plRes.data?.error?.message || `HTTP ${plRes.status}`}`,
+        });
+        continue;
+      }
+
+      const items = (plRes.data.items || []).filter(
+        (it: any) => it?.contentDetails?.videoId && it?.snippet?.title !== 'Private video'
+      );
+      const videoIds = items.map((it: any) => it.contentDetails.videoId).slice(0, LAST_THREE_COUNT);
+
+      if (videoIds.length === 0) {
+        result.set(channelId, analyzeLastThreeUploads([], LAST_THREE_COUNT));
+        continue;
+      }
+
+      const vidParams = new URLSearchParams({
+        part: 'snippet,statistics',
+        id: videoIds.join(','),
+      });
+      const vidRes = await fetchYouTubeWithFailover(
+        'https://www.googleapis.com/youtube/v3/videos',
+        vidParams,
+        keys
+      );
+      rateLimits.youtube.current += 1;
+
+      if (!vidRes.ok) {
+        result.set(channelId, {
+          ...analyzeLastThreeUploads([], LAST_THREE_COUNT),
+          reason: `Video statistics unavailable: ${vidRes.data?.error?.message || `HTTP ${vidRes.status}`}`,
+        });
+        continue;
+      }
+
+      const statsById = new Map<string, any>();
+      for (const v of vidRes.data.items || []) statsById.set(v.id, v);
+
+      const fetchedAtUtc = new Date().toISOString();
+      const videos: LastThreeVideo[] = videoIds.map((vid: string) => {
+        const v = statsById.get(vid);
+        const snippet = v?.snippet || {};
+        const stats = v?.statistics || {};
+        const publishedAt = snippet.publishedAt || null;
+        const daysSincePublished = publishedAt
+          ? Math.max(0, Math.floor((Date.now() - new Date(publishedAt).getTime()) / 86400000))
+          : null;
+
+        // YouTube hides like/comment counts on some videos. Absent means null,
+        // never 0 — a zero would read as "no engagement" when it means "unknown".
+        const views = stats.viewCount !== undefined ? Number(stats.viewCount) : null;
+        const likes = stats.likeCount !== undefined ? Number(stats.likeCount) : null;
+        const comments = stats.commentCount !== undefined ? Number(stats.commentCount) : null;
+        const engagementRatePct =
+          views && views > 0 && likes !== null && comments !== null
+            ? Number((((likes + comments) / views) * 100).toFixed(2))
+            : null;
+
+        return {
+          videoId: vid,
+          title: snippet.title || '(title unavailable)',
+          url: `https://www.youtube.com/watch?v=${vid}`,
+          publishedAt,
+          daysSincePublished,
+          views,
+          likes,
+          comments,
+          engagementRatePct,
+          fetchedAtUtc,
+          source: 'YouTube Data API v3 · videos.list (snippet,statistics)',
+        };
+      });
+
+      result.set(channelId, analyzeLastThreeUploads(videos, LAST_THREE_COUNT));
+    } catch (err: any) {
+      result.set(channelId, {
+        ...analyzeLastThreeUploads([], LAST_THREE_COUNT),
+        reason: `Last-three-uploads fetch failed: ${err?.message || 'unknown error'}`,
+      });
+    }
+  }
+
+  return result;
+}
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, timestamp: new Date().toISOString() });
@@ -1227,7 +1522,9 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
       const channelsById = new Map<string, any>();
       for (const chanChunk of chunkArray(channelIds, 50)) {
         const chanParams = new URLSearchParams({
-          part: 'snippet,statistics',
+          // contentDetails gives us the uploads playlist id, so the last-three
+          // uploads can be fetched without an extra discovery request.
+          part: 'snippet,statistics,contentDetails',
           id: chanChunk.join(','),
         });
         const chanRes = await fetchYouTubeWithFailover(
@@ -1453,6 +1750,36 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
       task.status = 'complete';
       task.completedAt = new Date().toISOString().replace('T', ' ').substring(0, 19);
 
+      // --- Last-three-uploads pass ---------------------------------------
+      // Runs after the lead set is built so every scanned channel gets the same
+      // treatment. Capped to keep the extra quota bounded (2 units per channel).
+      const uploadsPlaylistByChannel = new Map<string, string>();
+      for (const [chanId, chanData] of channelsById.entries()) {
+        const uploadsId = chanData?.contentDetails?.relatedPlaylists?.uploads;
+        if (uploadsId) uploadsPlaylistByChannel.set(chanId, uploadsId);
+      }
+
+      const lastThreeByChannel = await fetchLastThreeUploadsForChannels(
+        Array.from(leadsMap.keys()),
+        uploadsPlaylistByChannel,
+        activeKeyList,
+        25
+      );
+
+      for (const [chanId, lead] of leadsMap.entries()) {
+        const analysis = lastThreeByChannel.get(chanId);
+        if (!analysis) continue;
+        lead.lastThree = analysis;
+        // Bounded, additive, and never a filter: the channel stays in the result
+        // set regardless of the adjustment.
+        lead.score = Math.min(99, Math.max(1, Math.round((lead.score || 0) + analysis.scoreAdjustment)));
+        lead.scoreBreakdown = {
+          ...(lead.scoreBreakdown || {}),
+          lastThreeAdjustment: analysis.scoreAdjustment,
+          lastThreeConsistency: analysis.consistency,
+        };
+      }
+
       return res.json({
         success: true,
         source: `YouTube Data API v3 · ${activeKeyLabel} (${mentions.length} videos in batch)`,
@@ -1460,6 +1787,12 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
         nextPageToken: pageToken,
         leads: Array.from(leadsMap.values()),
         mentions,
+        lastThreeCoverage: {
+          channelsScanned: leadsMap.size,
+          channelsAnalysed: lastThreeByChannel.size,
+          requestedPerChannel: LAST_THREE_COUNT,
+          note: 'Last-three-upload consistency is an advisory signal. It adjusts ranking by at most ±6 points and never removes a channel from the results.',
+        },
         queue: apiQueueItems,
         rateLimits,
       });
@@ -2274,6 +2607,99 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
     })
     .join('\n');
 
+  // --- Deterministic, auditable report -------------------------------------
+  // The report is generated from the records, not written by a model. Every
+  // figure below is computed from the payload and carries its source. A model
+  // is deliberately NOT used to restate numbers: a hallucinated figure in a
+  // brand-facing report is the single worst failure mode this tool can have.
+
+  const fmt = (n: number | null | undefined): string =>
+    n === null || n === undefined || Number.isNaN(n) ? 'n/a' : n.toLocaleString();
+
+  const pct = (n: number | null | undefined): string =>
+    n === null || n === undefined || Number.isNaN(n) ? 'n/a' : `${n}%`;
+
+  const sourceTag = (endpoint: string) => `[source: ${endpoint} @ ${utcStamp}]`;
+
+  const channelsWithLastThree = leads.filter((l: any) => l?.lastThree);
+  const consistentChannels = channelsWithLastThree.filter(
+    (l: any) => l.lastThree.consistency === 'consistent'
+  );
+  const singleVideoChannels = channelsWithLastThree.filter(
+    (l: any) => l.lastThree.consistency === 'single_video_dependent'
+  );
+  const insufficientChannels = channelsWithLastThree.filter(
+    (l: any) => l.lastThree.consistency === 'insufficient_data'
+  );
+
+  // --- Data gaps: every missing value is named, never silently zeroed -------
+  const dataGaps: string[] = [];
+  const missingViews = sanitizedMentions.filter(
+    (m: any) => m.viewCount === null || m.viewCount === undefined
+  ).length;
+  if (missingViews > 0) {
+    dataGaps.push(
+      `${missingViews} of ${sanitizedMentions.length} videos had no view count returned by the API. They are excluded from view totals, not counted as zero.`
+    );
+  }
+  const missingSubs = leads.filter((l: any) => !l.subscribers || l.subscribers <= 0).length;
+  if (missingSubs > 0) {
+    dataGaps.push(
+      `${missingSubs} of ${leads.length} channels had no subscriber count (hidden or unavailable). Subscriber-based ratios are marked n/a for those channels.`
+    );
+  }
+  if (channelsWithLastThree.length < leads.length) {
+    dataGaps.push(
+      `${leads.length - channelsWithLastThree.length} of ${leads.length} channels were not analysed for last-three-upload consistency (scan cap or missing uploads playlist). They remain in the results and are not penalised.`
+    );
+  }
+  if (insufficientChannels.length > 0) {
+    dataGaps.push(
+      `${insufficientChannels.length} channels had fewer than three public uploads or hidden statistics. Consistency is reported as "insufficient data" and no score adjustment was applied.`
+    );
+  }
+  if (sanitizedMentions.length < 10) {
+    dataGaps.push(
+      `Thin sample: only ${sanitizedMentions.length} videos were analysed. Percentages and averages are indicative only and should not be extrapolated.`
+    );
+  }
+  if (dataGaps.length === 0) {
+    dataGaps.push('No material data gaps detected in this snapshot.');
+  }
+
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+  const sampleCaveat =
+    sanitizedMentions.length >= 30
+      ? `Sample size: ${plural(sanitizedMentions.length, 'video', 'videos')} across ${plural(
+          leads.length,
+          'channel',
+          'channels'
+        )}. Adequate for directional comparison, not for statistical significance testing.`
+      : `Sample size: ${plural(sanitizedMentions.length, 'video', 'videos')} across ${plural(
+          leads.length,
+          'channel',
+          'channels'
+        )}. This is a small sample — treat every percentage as directional, not statistically significant.`;
+
+  const provenanceRows = sanitizedMentions
+    .slice(0, 40)
+    .map(
+      (m: any) =>
+        `| ${m.channelName} | ${m.videoId} | ${fmt(m.viewCount)} | ${m.verifiedAt || 'n/a'} | YouTube Data API v3 · videos.list |`
+    )
+    .join('\n');
+
+  const lastThreeRows = channelsWithLastThree
+    .slice(0, 30)
+    .map((l: any) => {
+      const lt = l.lastThree;
+      return `| ${l.channelName} | ${lt.consistency} | ${lt.videosAboveThreshold}/${lt.returned} | ${fmt(
+        lt.thresholdViews
+      )} | ${pct(lt.topVideoSharePct)} | ${lt.scoreAdjustment > 0 ? '+' : ''}${lt.scoreAdjustment} |`;
+    })
+    .join('\n');
+
   const fallbackMd = `# ${reportTitle || `Intel Engine v3 Audit: ${query || 'YouTube Intelligence'}`}
 
 *${disclaimer}*
@@ -2284,7 +2710,8 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
   }; ${cleanVideos.length} were Clean Videos (${cleanInMonetized.length} within monetized channels, ${cleanInUntapped.length} on unmonetized/fully untapped channels).
 - **Scope Boundary**: ${scopeLine}
 - **Channel Definition**: *Monetized Channel = channel with ≥1 commercial signal (sponsored_video, ad_read, affiliate) detected across any audited video.*
-- **Channels Audited**: ${leads.length} · **Videos Analyzed**: ${sanitizedMentions.length} · **Snapshot Views**: ${totalViews.toLocaleString()}
+- **Channels Audited**: ${leads.length} · **Videos Analyzed**: ${sanitizedMentions.length} · **Snapshot Views**: ${fmt(totalViews)} ${sourceTag('videos.list statistics.viewCount')}
+- **Sample Caveat**: ${sampleCaveat}
 
 ## 2. Signal Breakdown (Mutually Exclusive)
 - **Paid Placement (\`sponsored_video\`)**: ${sponsoredVideos.length} videos · ${sponsoredViews.toLocaleString()} Snapshot Views
@@ -2308,62 +2735,74 @@ ${cleanSpotlightText || '- No Clean Videos (`unsponsored`) in this selection.'}
 - **Value Proposition**: AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos.
 - When targeting clean videos outside core AI topics, frame placement around verified audience workflow overlap (real estate CRMs, finance/tax analytics, EdTech, design/productivity tools) rather than claiming the video is about AI.
 
-## 6. Data QA Log
+## 6. Last-Three-Upload Consistency
+*Advisory signal. It adjusts ranking by at most ±6 points and never removes a channel from the results.*
+- **Channels analysed**: ${channelsWithLastThree.length} of ${leads.length} ${sourceTag('playlistItems.list + videos.list')}
+- **Consistent across all three uploads**: ${consistentChannels.length}
+- **Single-video dependent**: ${singleVideoChannels.length}
+- **Insufficient data (not penalised)**: ${insufficientChannels.length}
+
+| Channel | Consistency | Videos above threshold | Threshold (views) | Top video share | Score adj. |
+|---|---|---|---|---|---|
+${lastThreeRows || '| — | n/a | n/a | n/a | n/a | n/a |'}
+
+## 7. Data Gaps & Missing Values
+${dataGaps.map((g) => `- ${g}`).join('\n')}
+
+## 8. Methodology & Definitions
+**Data source.** YouTube Data API v3 (\`search.list\`, \`videos.list\`, \`channels.list\`, \`playlistItems.list\`, \`commentThreads.list\`). Snapshot captured ${utcStamp}. Views and metadata are dynamic and will change after capture.
+
+**Metric definitions.**
+- **Snapshot Views** = \`statistics.viewCount\` at capture time. Not lifetime-normalised.
+- **Avg Daily Views (Lifetime)** = Snapshot Views ÷ days since publication. A lifetime average, not a current rate.
+- **Engagement Rate** = (likes + comments) ÷ views × 100, from \`statistics\`. Videos with hidden like/comment counts report n/a, never 0.
+- **Monetized Channel** = channel with ≥1 commercial signal (\`sponsored_video\`, \`ad_read\`, \`affiliate\`) detected across any audited video.
+- **Clean Video** = no commercial signal detected in title, description, or top comments. Text-only scan; visual/verbal placements are not detected.
+
+**Last-three-upload consistency rule.**
+- The three most recent public uploads are fetched per channel.
+- A video "carries" the channel when its views ≥ 25% of the channel's **mean** views across the sampled uploads. The mean is used rather than the median because with three samples the median is the middle video, which would let a single viral video mask two dead ones.
+- Independent guard: if one video holds more than 70% of the sampled views, the channel is **Single-video dependent** regardless of the threshold count.
+- 3 of 3 above threshold → **Consistent** (+6). 2 of 3 → **Mixed** (+2). 0–1 of 3, or top-share > 70% → **Single-video dependent** (−6).
+- Fewer than three uploads, or hidden statistics → **Insufficient data** (0 adjustment, channel not penalised).
+- The adjustment is bounded to ±6 points and is additive only. It never filters a channel out.
+
+**Signal classification.** Mutually exclusive, in precedence order: \`sponsored_video\` > \`ad_read\` > \`affiliate\` > \`donation\` > \`unsponsored\`. Donation/tip links are non-commercial and reported separately.
+
+**Known limitations.**
+- Text-based detection only; spoken or on-screen placements without a description/comment trace are missed.
+- YouTube API quota limits the number of channels analysed per run (last-three pass capped at 25 channels).
+- Subscriber counts are rounded by YouTube and may be hidden.
+- No financial figures (spend, CPM, budget) are estimated or implied anywhere in this report.
+
+## 9. Data QA Log
 - **Zero Financial Claims**: Removed "spend"/"budget"/"CPM" pitch claims; replaced with Commercial Activity, Signal Density, and less saturated placement inventory.
 - **Metric Labels Standardized**: Used "Snapshot Views" and "Avg Daily Views (Lifetime)" (\`Snapshot Views ÷ Days Since Published\`); enforced \`Day-1 spike; sustained rate unknown (<7d old)\` for videos under 7 days old.
 - **Brand Detection Audit**: ${reconciledAuditLine}
 ${qaNotes.length > 0 ? qaNotes.map((n) => `- **Filter Action**: ${n}`).join('\n') : '- **Filter Action**: Applied domain prefix stripping, promo dictionary filtering, donation separation, and self-promotion exclusion.'}
 
-## 7. Visual Cards & Audited Ledger
+## 10. Provenance Appendix
+Every row below is traceable to a specific video ID and API endpoint at the capture timestamp.
+
+| Channel | Video ID | Snapshot Views | Published | Source |
+|---|---|---|---|---|
+${provenanceRows || '| — | — | n/a | n/a | n/a |'}
+
+## 11. Visual Cards & Audited Ledger
 Open **Report Visual Studio** below to export Rule 7 compliant PNG cards (API SNAPSHOT badge, #F1F5F9 / #CBD5E1 typography, single-metric bars).
 
 ${factualSummary}`;
 
-  if (!ai) {
-    return res.json({
-      success: true,
-      reportMarkdown: fallbackMd,
-    });
-  }
-
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `You are Intel Engine v3 — a YouTube Competitive Intelligence System. Produce a rigorous 7-section Markdown report strictly from the verified records below.
-
-Report Title: ${reportTitle || query || 'Custom Selection Briefing'}
-Scope Boundary: ${scopeLine}
-Detection Audit (place in Section 6 Data QA Log ONLY, never in Section 3): ${reconciledAuditLine}
-
-INTEL ENGINE v3 RULES (MANDATORY):
-1. ZERO FINANCIAL CLAIMS: Never use "spend", "budget", "CPM", or "paid $X". Use "Commercial Activity", "Monetization Effort", or "Signal Density".
-2. MANDATORY API DISCLAIMER: Include verbatim near top: "${disclaimer}"
-3. MUTUALLY EXCLUSIVE SIGNALS (no double-counting): sponsored_video (${sponsoredVideos.length} vids, ${sponsoredViews} views), ad_read (${adReadVideos.length} vids, ${adReadViews} views), affiliate (${affiliateVideos.length} vids, ${affiliateViews} views), non-commercial donation (${donationVideos.length} vids, ${donationViews} views), unsponsored Clean Video (${cleanVideos.length} vids, ${cleanViews} views: ${cleanInMonetized.length} within monetized channels, ${cleanInUntapped.length} on untapped channels).
-4. METRIC DEFINITIONS: Define "Monetized Channel = channel with ≥1 commercial signal (sponsored_video, ad_read, affiliate) detected across any audited video." Use "Snapshot Views" and "Avg Daily Views (Lifetime)". For videos <7 days old, include "Day-1 spike; sustained rate unknown (<7d old)". Never emit an automated precision percentage.
-5. CLEAN VIDEO DISCLAIMER: Every clean video section must include: "Text-based signals only; visual/verbal placements not detected." Exclude AI brand-owned vendor channels from Clean Video Spotlight.
-6. CROSS-NICHE ARBITRAGE: Frame non-AI clean videos by audience overlap (never falsely claim they are "about AI") and note that AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos.
-7. SANITIZATION: Keep [Needs Manual Verification] tags; exclude self-promotions, donation links from commercial brands, and parsing artifacts.
-
-Verified Records:
-${mentionSummary}
-
-QA Audit Notes:
-${qaNotes.join('\n') || 'Applied brand prefix stripping, donation reclassification, artifact/self-promotion exclusion, and promo regex filtering.'}
-
-REQUIRED 7-SECTION STRUCTURE:
-## 1. Executive Summary
-## 2. Signal Breakdown
-## 3. Top Brands
-## 4. Clean Video Spotlight
-## 5. Cross-Niche Opportunities
-## 6. Data QA Log
-## 7. Visual Cards`,
-    });
-    rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
-    res.json({ success: true, reportMarkdown: response.text || fallbackMd });
-  } catch {
-    res.json({ success: true, reportMarkdown: fallbackMd });
-  }
+  // The report is returned exactly as generated above. No model rewrite: a
+  // model restating numbers is how a fabricated figure reaches a brand deck.
+  return res.json({
+    success: true,
+    reportMarkdown: fallbackMd,
+    generatedBy: 'deterministic',
+    capturedAtUtc: utcStamp,
+    dataGaps,
+    sampleCaveat,
+  });
 });
 
 // Safe same-origin YouTube thumbnail proxy for CORS-clean Canvas PNG export (strict 11-char ID allowlist)

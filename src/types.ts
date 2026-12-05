@@ -2,6 +2,41 @@ export type TabType = 'dashboard' | 'leads' | 'mentions' | 'market' | 'queue' | 
 export type ViewMode = 'table' | 'cards';
 export type DateWindow = 'all' | '30d' | '60d' | '90d' | 'older_90d';
 
+export interface LastThreeVideo {
+  videoId: string;
+  title: string;
+  url: string;
+  publishedAt: string | null;
+  daysSincePublished: number | null;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  engagementRatePct: number | null;
+  fetchedAtUtc: string;
+  source: string;
+}
+
+export type LastThreeConsistency = 'consistent' | 'mixed' | 'single_video_dependent' | 'insufficient_data';
+
+export interface LastThreeUploads {
+  status: 'ok' | 'insufficient' | 'unavailable';
+  reason: string | null;
+  requested: number;
+  returned: number;
+  videos: LastThreeVideo[];
+  totalViews: number | null;
+  medianViews: number | null;
+  meanViews: number | null;
+  topVideoSharePct: number | null;
+  videosAboveThreshold: number;
+  thresholdViews: number | null;
+  consistency: LastThreeConsistency;
+  consistencyNote: string;
+  scoreAdjustment: number;
+  fetchedAtUtc: string;
+  source: string;
+}
+
 export interface Lead {
   id: string;
   channelName: string;
@@ -32,6 +67,13 @@ export interface Lead {
   commentDraft?: string;
   source?: string;
   dynamicScore?: number;
+  /** Last three uploads, measured. Advisory signal — never a filter. */
+  lastThree?: LastThreeUploads;
+  scoreBreakdown?: {
+    lastThreeAdjustment?: number;
+    lastThreeConsistency?: LastThreeConsistency;
+    [key: string]: unknown;
+  };
 }
 
 export interface Mention {

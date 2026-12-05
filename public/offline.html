@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Offline — Evergreen Intel Engine</title>
+    <meta name="theme-color" content="#020617" />
+    <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" type="image/png" />
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 2rem;
+        background: radial-gradient(1200px 600px at 50% -10%, #1e293b 0%, #020617 60%);
+        color: #e2e8f0;
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      .card {
+        max-width: 30rem;
+        width: 100%;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        border-radius: 1rem;
+        padding: 2rem;
+        text-align: center;
+        box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.8);
+      }
+      .mark {
+        width: 64px; height: 64px; margin: 0 auto 1.25rem;
+        border-radius: 18px;
+        background: linear-gradient(135deg, #2563eb, #6366f1);
+        display: grid; place-items: center;
+        font-weight: 900; font-size: 2rem; color: #f8fafc;
+      }
+      h1 { font-size: 1.35rem; margin: 0 0 0.5rem; }
+      p { margin: 0 0 1.5rem; color: #94a3b8; line-height: 1.6; font-size: 0.95rem; }
+      button {
+        appearance: none; border: 0; cursor: pointer;
+        background: #2563eb; color: #fff; font-weight: 600; font-size: 0.95rem;
+        padding: 0.7rem 1.4rem; border-radius: 0.6rem;
+      }
+      button:hover { background: #1d4ed8; }
+      .hint { margin-top: 1.25rem; font-size: 0.8rem; color: #64748b; }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="mark">E</div>
+      <h1>You're offline</h1>
+      <p>
+        Evergreen Intel Engine is installed and its app shell is cached, but live creator
+        intelligence needs a connection. Your saved reports and last search results are still
+        available once the app reconnects.
+      </p>
+      <button type="button" onclick="location.reload()">Try again</button>
+      <p class="hint">The app will reconnect automatically when your network returns.</p>
+    </main>
+    <script>
+      window.addEventListener('online', function () { location.reload(); });
+    </script>
+  </body>
+</html>

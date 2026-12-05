@@ -6,6 +6,8 @@ import {
   calculateVelocityRatio,
   detectCrossNicheArbitrage,
   isBrandOwnedAiChannel,
+  describeLastThree,
+  formatMetric,
   TEXT_ONLY_CLEAN_DISCLAIMER,
   AgencyNetwork,
 } from '../utils/intelligence';
@@ -575,6 +577,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                   </th>
                   <th className="py-3.5 px-4">Channel &amp; Linked Video</th>
                   <th className="py-3.5 px-4">Avg Daily Views (Lifetime)</th>
+                  <th className="py-3.5 px-4">Last 3 Uploads</th>
                   <th className="py-3.5 px-4">Commercial Signal</th>
                   <th className="py-3.5 px-4">Contact Access</th>
                   <th className="py-3.5 px-4">Region</th>
@@ -640,6 +643,51 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                         {velInfo.guardrailNote && (
                           <div className="text-[10px] text-amber-300 mt-0.5">{velInfo.guardrailNote}</div>
                         )}
+                      </td>
+                      <td className="py-4 px-4 max-w-[190px]">
+                        {(() => {
+                          const lt = lead.lastThree;
+                          const badge = describeLastThree(lead);
+                          if (!lt || !badge) {
+                            return <span className="text-xs text-slate-500">Not scanned</span>;
+                          }
+                          return (
+                            <div>
+                              <span
+                                title={badge.detail}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge.badgeClass}`}
+                              >
+                                {badge.label}
+                              </span>
+                              <div className="text-[11px] text-slate-400 mt-1">
+                                {lt.status === 'ok'
+                                  ? `${lt.videosAboveThreshold}/${lt.returned} above ${formatMetric(lt.thresholdViews)} views`
+                                  : lt.reason || 'Insufficient data'}
+                              </div>
+                              {lt.status === 'ok' && lt.topVideoSharePct !== null && (
+                                <div className="text-[10px] text-slate-500">
+                                  Top video = {lt.topVideoSharePct}% of sampled views
+                                </div>
+                              )}
+                              {lt.videos.length > 0 && (
+                                <div className="mt-1 space-y-0.5">
+                                  {lt.videos.map((v) => (
+                                    <a
+                                      key={v.videoId}
+                                      href={v.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={`${v.title} — ${formatMetric(v.views)} views, ${formatMetric(v.engagementRatePct, '%')} engagement`}
+                                      className="block text-[10px] text-blue-400 hover:text-blue-300 truncate"
+                                    >
+                                      {formatMetric(v.views)} views · {v.daysSincePublished ?? 'n/a'}d ago
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-4 px-4">
                         <div className={`font-medium text-xs ${lead.hasAdsOrMonetization ? 'text-slate-200' : 'text-emerald-300'}`}>
