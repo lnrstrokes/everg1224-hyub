@@ -26,7 +26,8 @@ import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { apiFetchJson } from './utils/apiFetch';
-import { ChannelOpportunityRow } from './utils/intelligence';
+import { ChannelOpportunityRow, normalizeSignalType } from './utils/intelligence';
+import { formatApiTimestampUtc } from './utils/visualGenerator';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
   const csvRows = [
@@ -210,20 +211,9 @@ export default function App() {
   };
 
   const computeSuggestedRate = (lead: Lead) => {
-    const estimatedVideoViews = Math.round((lead.dailyViews || 0) * 0.7);
-    if (estimatedVideoViews <= 0) return 'TBD (Verify Video Stats)';
-    let minRate = cpmSettings.tier1Min;
-    let maxRate = cpmSettings.tier1Max;
-    if (lead.regionTier === 2) {
-      minRate = cpmSettings.tier2Min;
-      maxRate = cpmSettings.tier2Max;
-    } else if (lead.regionTier === 3) {
-      minRate = cpmSettings.tier3Min;
-      maxRate = cpmSettings.tier3Max;
-    }
-    return `$${Math.round((estimatedVideoViews / 1000) * minRate).toLocaleString()} – $${Math.round(
-      (estimatedVideoViews / 1000) * maxRate
-    ).toLocaleString()}`;
+    if (lead.regionTier === 2) return 'Tier 2 CPM Benchmark (Reference Only)';
+    if (lead.regionTier === 3) return 'Tier 3 CPM Benchmark (Reference Only)';
+    return 'Tier 1 CPM Benchmark (Reference Only)';
   };
 
   // Fresh YouTube Live Search (Cumulative Append + Pagination + Historical Date Filtering)
@@ -551,9 +541,9 @@ export default function App() {
       'Handle',
       'Category / Niche',
       'Subscribers',
-      'Daily Views',
+      'Avg Daily Views (Lifetime)',
       'Email',
-      'Monetization Status',
+      'Commercial Signal Status',
       'Linked Video Title',
       'Linked Video URL',
       'Fit Score',
@@ -566,7 +556,7 @@ export default function App() {
       l.subscribers,
       l.dailyViews,
       l.email || 'None',
-      l.commercialIntent,
+      l.hasAdsOrMonetization ? 'Monetized Channel' : 'Clean Video (Text-Only Scan)',
       l.topVideoTitle || '',
       l.topVideoUrl || '',
       l.score,
@@ -582,10 +572,10 @@ export default function App() {
       'Channel Name',
       'Category',
       'Brand Signal',
-      'Ad Type',
+      'Primary Signal Type',
       'Promo Code',
-      'Total Views',
-      'Daily Views',
+      'Snapshot Views',
+      'Avg Daily Views (Lifetime)',
       'Published Date',
       'Video Title',
       'Video URL',
@@ -595,7 +585,7 @@ export default function App() {
       m.channelName,
       m.category || '',
       m.brand,
-      m.type,
+      normalizeSignalType(m.type, m.hasAdsOrMonetization),
       m.code || '',
       m.viewCount || 0,
       m.dailyViews || 0,
@@ -621,6 +611,9 @@ export default function App() {
       return;
     }
 
+    const capturedAtIso = new Date().toISOString();
+    const capturedAtUtc = formatApiTimestampUtc(capturedAtIso);
+
     let markdown = '';
     try {
       const { data } = await apiFetchJson('/api/reports/generate', {
@@ -628,6 +621,7 @@ export default function App() {
         body: JSON.stringify({
           query: category,
           reportTitle: title,
+          capturedAtUtc,
           leads: subLeads.length > 0 ? subLeads : leads.slice(0, 20),
           mentions: subMentions,
         }),
@@ -641,9 +635,9 @@ export default function App() {
 
     if (!markdown) {
       const totalViews = subMentions.reduce((s, m) => s + (m.viewCount || 0), 0);
-      markdown = `# ${title}\n\n## Overview\n- Category: ${category}\n- Channels: ${subLeads.length}\n- Videos Analyzed: ${
+      markdown = `# ${title}\n\n*Snapshot captured via YouTube API on ${capturedAtUtc}. Views and metadata are dynamic and will change.*\n\n## Overview\n- Category: ${category}\n- Channels: ${subLeads.length}\n- Videos Analyzed: ${
         subMentions.length
-      }\n- Total Views Captured: ${totalViews.toLocaleString()}`;
+      }\n- Snapshot Views Captured: ${totalViews.toLocaleString()}`;
     }
 
     const totalViews = subMentions.reduce((s, m) => s + (m.viewCount || 0), 0);
@@ -682,8 +676,9 @@ export default function App() {
       const matchDate = matchesDateWindow(m.daysSincePublished, params.dateWindow);
       const matchCat = params.category && params.category !== 'All Categories' ? m.category === params.category : true;
       if (!matchDate || !matchCat) return false;
-      if (params.reportType === 'untapped_evergreen') return !m.hasAdsOrMonetization || m.type === 'unsponsored';
-      if (params.reportType === 'competitor_spend') return Boolean(m.hasAdsOrMonetization && m.type !== 'unsponsored');
+      const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+      if (params.reportType === 'untapped_evergreen') return signal === 'unsponsored';
+      if (params.reportType === 'competitor_spend') return signal !== 'unsponsored';
       return true;
     });
 
@@ -706,8 +701,12 @@ export default function App() {
       return matchDate && matchCat;
     });
 
-    const adMentions = scopedMentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
-    const untappedMentions = scopedMentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
+    const adMentions = scopedMentions.filter(
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+    );
+    const untappedMentions = scopedMentions.filter(
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+    );
 
     if (adMentions.length === 0 || untappedMentions.length === 0) {
       showToast(
@@ -725,7 +724,7 @@ export default function App() {
 
     const baseName = category && category !== 'All Categories' ? category : lastQuery || 'YouTube';
     const adReportId = await saveCustomSubsetReport({
-      title: `${baseName} — Report 1: Advertising Intelligence`,
+      title: `${baseName} — Report 1: Competitor Commercial Activity`,
       reportType: 'competitor_spend',
       category: baseName,
       subLeads: adLeads,
@@ -733,14 +732,14 @@ export default function App() {
     });
 
     const untappedReportId = await saveCustomSubsetReport({
-      title: `${baseName} — Report 2: Untapped Creator Intelligence`,
+      title: `${baseName} — Report 2: Clean Videos Within Monetized Channels`,
       reportType: 'untapped_evergreen',
       category: baseName,
       subLeads: untappedLeads,
       subMentions: untappedMentions,
     });
 
-    showToast('Built Report 1 (Ad Spend) & Report 2 (Untapped Creators) for side-by-side comparison!');
+    showToast('Built Report 1 (Commercial Activity) & Report 2 (Clean Videos) for side-by-side comparison!');
     return {
       adReportId: typeof adReportId === 'string' ? adReportId : undefined,
       untappedReportId: typeof untappedReportId === 'string' ? untappedReportId : undefined,
@@ -795,11 +794,11 @@ export default function App() {
       'Country',
       'Email',
       'Subscribers',
-      'Est. Daily Views',
+      'Avg Daily Views (Lifetime)',
       'Commercial Videos',
       'Commercial Views',
-      'Untapped Videos',
-      'Untapped Views',
+      'Clean Videos (Text-Only)',
+      'Clean Video Snapshot Views',
       'Avg Views / Video',
       'Detected Brands',
       'Reference Video URL',
@@ -1104,6 +1103,17 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="border-t border-slate-800/70 bg-slate-950/90 mt-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-400">
+          <div>
+            Evergreen Intel Engine · Public commercial activity &amp; creator intelligence
+          </div>
+          <div className="font-semibold text-slate-300">
+            Created by OLANREWAJU SODIQ
+          </div>
+        </div>
+      </footer>
 
       <ToastContainer toasts={toasts} />
     </div>

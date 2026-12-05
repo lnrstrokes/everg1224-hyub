@@ -25,6 +25,8 @@ import {
   ChannelOpportunityRow,
   OpportunitySegment,
 } from '../utils/intelligence';
+import { ReportVisualStudio } from './ReportVisualStudio';
+import { formatApiTimestampUtc, isHistoricalSnapshot } from '../utils/visualGenerator';
 
 interface ReportsViewProps {
   leads: Lead[];
@@ -208,6 +210,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           channelsCount: activeReport.channelsCount,
           videosCount: activeReport.videosCount,
           totalViews: activeReport.totalViews,
+          capturedAtUtc: formatApiTimestampUtc(activeReport.createdAt),
           markdown: activeReport.markdown,
           mentions: activeReport.mentions,
           format: contentFormat,
@@ -299,7 +302,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <h2 className="text-lg sm:text-xl font-bold text-white">Selectable Intelligence Reports &amp; Opportunity Comparison</h2>
             </div>
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Build Advertising Intelligence and Untapped Creator reports, compare any two reports at the channel level, or repurpose findings into unique content.
+              Build Competitor Commercial Activity and Clean Video reports, compare any two reports at the channel level, or repurpose findings with mandatory YouTube API timestamps.
             </p>
           </div>
 
@@ -365,8 +368,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
           >
             <option value="full_market">Full Market Briefing</option>
-            <option value="untapped_evergreen">Untapped Evergreen (No Ads)</option>
-            <option value="competitor_spend">Competitor Ad Spend Audit</option>
+            <option value="untapped_evergreen">Clean Videos Within Monetized Channels</option>
+            <option value="competitor_spend">Competitor Commercial Activity Audit</option>
           </select>
 
           <select
@@ -476,6 +479,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 capitalize">
                         {rep.reportType.replace('_', ' ')}
                       </span>
+                      {isHistoricalSnapshot(rep.createdAt) && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          Historical Snapshot
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-slate-400">
                       <span>
@@ -493,23 +501,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* Right: Active Selected Report Viewer (8 cols) */}
         <div className="lg:col-span-8 space-y-5">
           {!activeReport ? (
-            <div className="bg-slate-900/40 border border-slate-800 rounded-2xl p-12 text-center">
-              <FileText className="w-10 h-10 text-slate-500 mx-auto mb-3" />
-              <h3 className="text-lg font-bold text-white">Select or Generate a Report</h3>
-              <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-                Generate a report above or bulk-select videos/leads in Explorer to save a briefing and repurpose it into unique articles and social outreach.
-              </p>
+            <div className="space-y-5">
+              <ReportVisualStudio report={null} onNotify={onNotify} />
+              <div className="bg-slate-900/40 border border-slate-800 rounded-2xl p-8 text-center">
+                <FileText className="w-8 h-8 text-slate-500 mx-auto mb-2.5" />
+                <h3 className="text-base font-bold text-white">Select or Generate a Live Report</h3>
+                <p className="text-xs sm:text-sm text-slate-400 mt-1 max-w-md mx-auto">
+                  Generate a report above or bulk-select videos/leads in Explorer to save a briefing and render visuals from your live YouTube captures.
+                </p>
+              </div>
             </div>
           ) : (
             <div className="space-y-5">
               {/* Report Actions Toolbar */}
               <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
-                    Selected Report · {activeReport.category}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
+                      Selected Report · {activeReport.category}
+                    </span>
+                    {isHistoricalSnapshot(activeReport.createdAt) && (
+                      <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] font-bold text-amber-300">
+                        Historical Snapshot (&gt;14d)
+                      </span>
+                    )}
                   </div>
                   <h3 className="text-lg font-bold text-white truncate mt-0.5">{activeReport.title}</h3>
-                  <div className="text-xs text-slate-400 mt-0.5">Created {activeReport.createdAt}</div>
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    Snapshot captured via YouTube API on {formatApiTimestampUtc(activeReport.createdAt)}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
@@ -550,6 +570,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </button>
                 </div>
               </div>
+
+              {/* Report Visual Studio (Data-Backed Watermarked PNG Generator) */}
+              <ReportVisualStudio report={activeReport} onNotify={onNotify} />
 
               {/* Unique Article & Social Media Outreach Generator */}
               <div className="bg-gradient-to-br from-indigo-950/50 via-slate-900/80 to-slate-900/70 backdrop-blur-md rounded-2xl border border-indigo-500/30 p-5 sm:p-6 space-y-4">
@@ -660,14 +683,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="text-xl font-black text-white mt-1">{activeReport.videosCount}</div>
                 </div>
                 <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-                  <div className="text-[11px] text-slate-400 uppercase font-medium">Total Views</div>
+                  <div className="text-[11px] text-slate-400 uppercase font-medium">Snapshot Views</div>
                   <div className="text-xl font-black text-white mt-1">{formatViews(activeReport.totalViews)}</div>
                 </div>
                 <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-                  <div className="text-[11px] text-slate-400 uppercase font-medium">Est. Monthly Reach</div>
-                  <div className="text-xl font-black text-emerald-400 mt-1">
+                  <div className="text-[11px] text-slate-400 font-medium">30d Lifetime Projection</div>
+                  <div className="text-xl font-black text-emerald-400 font-mono tabular-nums mt-1">
                     {formatViews(activeReport.estMonthlyReach)}
                   </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">30 × Avg Daily Views (Lifetime)</div>
                 </div>
               </div>
 
@@ -721,7 +745,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <Layers className="w-4 h-4 text-emerald-400" /> Cross-Report Creator Opportunity Comparison
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Select any two saved reports (for example, Report 1: Ad Spend vs. Report 2: Untapped Evergreen) to compare metrics and surface overlapping creators at the channel level.
+                  Select any two saved reports (for example, Report 1: Commercial Activity vs. Report 2: Clean Videos) to compare metrics and surface overlapping creators at the channel level.
                 </p>
               </div>
 
@@ -763,13 +787,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {savedReports.length < 2 ? (
               <div className="p-6 rounded-xl bg-slate-950/60 border border-slate-800 text-center space-y-3">
                 <p className="text-xs sm:text-sm text-slate-300">
-                  Save at least 2 reports (e.g., <strong>Competitor Ad Spend Audit</strong> and <strong>Untapped Evergreen</strong>), or click <strong>Build &amp; Compare Dual Reports</strong> above to generate both automatically from your current session.
+                  Save at least 2 reports (e.g., <strong>Competitor Commercial Activity Audit</strong> and <strong>Clean Videos Within Monetized Channels</strong>), or click <strong>Build &amp; Compare Dual Reports</strong> above to generate both automatically from your current session.
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-blue-300">Report 1 · Advertising Intelligence</label>
+                  <label className="text-xs font-semibold text-blue-300">Report 1 · Competitor Commercial Activity</label>
                   <select
                     value={report1?.id || ''}
                     onChange={(e) => setCompareReport1Id(e.target.value)}
@@ -784,7 +808,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-emerald-300">Report 2 · Untapped Creator Intelligence</label>
+                  <label className="text-xs font-semibold text-emerald-300">Report 2 · Clean Videos Within Monetized Channels</label>
                   <select
                     value={report2?.id || ''}
                     onChange={(e) => setCompareReport2Id(e.target.value)}

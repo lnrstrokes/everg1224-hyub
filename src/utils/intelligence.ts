@@ -30,7 +30,7 @@ export interface BrandCluster {
 }
 
 export interface AdFormatMetric {
-  type: string;
+  type: 'sponsored_video' | 'ad_read' | 'affiliate';
   label: string;
   count: number;
   totalViews: number;
@@ -43,9 +43,344 @@ export interface PromoCodeIntel {
   codes: string[];
   placementCount: number;
   totalViews: number;
-  spendTier: 'Aggressive Spend' | 'Multi-Creator' | 'Creator-Specific / Testing';
+  spendTier: 'High-Frequency Activity' | 'Multi-Creator Activity' | 'Single-Creator Testing';
   counterStrategy: string;
   sampleUrl: string;
+}
+
+export interface BrandSanitizationAudit {
+  rawDetections: number;
+  filteredOut: number;
+  verifiedCount: number;
+  needsVerificationCount: number;
+  selfPromotionCount: number;
+  precisionPct: number;
+  requiresManualReviewWarning: boolean;
+  summaryLine: string;
+  actions: string[];
+}
+
+export interface CrossNicheArbitrageInfo {
+  isCrossNiche: boolean;
+  vertical: string;
+  audienceOverlapReason: string;
+  framedSummary: string;
+  pitchAngle: string;
+}
+
+export const TEXT_ONLY_CLEAN_DISCLAIMER =
+  'Text-based signals only; visual/verbal placements not detected.';
+
+const CLIENT_ARTIFACT_BLOCKLIST = new Set([
+  'go', 'play', 'guide', 'click', 'watch', 'join', 'try', 'get', 'free', 'learn',
+  'docs', 'blog', 'shop', 'store', 'tool', 'tools', 'app', 'course', 'courses',
+  'start', 'here', 'this', 'more', 'check', 'best', 'top', 'new', 'news', 'code',
+  'deal', 'link', 'links', 'video', 'channel', 'subscribe', 'follow', 'share',
+  'download', 'sign', 'read', 'test', 'demo', 'live', 'home', 'info', 'page',
+  'site', 'web', 'forms', 'drive', 'github', 'gist', 'medium', 'substack',
+  'bit', 'linktr', 'geni', 'amzn', 'tinyurl', 'rebrand', 't', 'x', 'goo', 'lnkd',
+  'antihost', 'resea', 'shareasale', 'impact', 'partnerstack', 'cj', 'awin',
+]);
+
+const CLIENT_COMMON_SINGLE_WORDS = new Set([
+  'walter', 'fellow', 'tracking', 'resea',
+  'notion', 'gamma', 'jasper', 'clay', 'linear', 'pulse', 'spark', 'boost', 'flow',
+  'scale', 'orbit', 'nova', 'atlas', 'peak', 'edge', 'core', 'prime', 'mint',
+  'aura', 'leap', 'forge', 'wave', 'sync', 'beam', 'craft', 'frame', 'bridge',
+  'vault', 'radar', 'pilot', 'shift', 'matrix', 'nexus', 'vision', 'echo', 'helix',
+  'prism', 'beacon', 'compass', 'anchor', 'shield', 'crown', 'flame', 'bolt',
+  'flash', 'swift', 'rapid', 'smart', 'bright', 'clear', 'open', 'deep', 'fast',
+  'next', 'now', 'one', 'pro', 'plus', 'box', 'hub', 'lab', 'labs', 'studio',
+  'cloud', 'space', 'stack', 'base', 'desk', 'grid', 'list', 'plan', 'track',
+  'path', 'step', 'zone', 'spot', 'card', 'key', 'tag', 'mark', 'note', 'book',
+  'cast', 'mail', 'send', 'chat', 'talk', 'meet', 'call', 'work', 'team', 'club',
+  'camp', 'guild', 'pack', 'kit', 'art', 'snap', 'clip', 'zoom', 'loop', 'mind',
+  'brain', 'logic', 'sense', 'form', 'type', 'font', 'icon', 'logo', 'post',
+  'feed', 'port', 'gate', 'dock', 'node', 'mesh', 'root', 'seed', 'tree', 'leaf',
+  'rock', 'gold', 'star', 'moon', 'sun', 'sky', 'air', 'sea', 'fire', 'ice',
+  'snow', 'wind', 'rain', 'blue', 'red', 'green', 'black', 'white', 'silver',
+  'alpha', 'beta', 'delta', 'omega', 'sigma', 'ultra', 'mega', 'meta', 'omni',
+  'auto', 'flex', 'easy', 'simple', 'true', 'real', 'pure', 'solid', 'safe',
+  'trust', 'fair', 'wise', 'bold', 'keen', 'fresh', 'clean', 'focus', 'grow',
+  'rise', 'aim', 'win', 'ace', 'hero', 'champ', 'guru', 'sage', 'expert',
+  'master', 'mentor', 'coach', 'tutor', 'buddy', 'ally', 'partner',
+]);
+
+const BRAND_NORMALIZATION_MAP: Record<string, string> = {
+  'get-ryze': 'Ryze',
+  'getryze': 'Ryze',
+  'clickhubspot': 'HubSpot',
+  'click-hubspot': 'HubSpot',
+  'hubspot': 'HubSpot',
+  'hostinger': 'Hostinger',
+  'higgsfield': 'Higgsfield',
+  'nordvpn': 'NordVPN',
+};
+
+const DICTIONARY_PROMO_STOPWORDS = new Set([
+  'FOR', 'AND', 'IMAGE', 'CHANGES', 'HEADS', 'PLATFORMS', 'NEEDS', 'SMARTER',
+  'BELOW', 'HERE', 'THIS', 'THAT', 'WITH', 'FROM', 'YOUR', 'MORE', 'FREE',
+  'BEST', 'SAVE', 'DEAL', 'OFFER', 'LINK', 'CODE', 'PROMO', 'COUPON', 'TRIAL',
+  'CLICK', 'JOIN', 'START', 'WATCH', 'LEARN', 'TODAY', 'VIDEOS', 'TOOLS',
+]);
+
+/**
+ * Rule 6 Promo Code filter:
+ * Valid patterns: [A-Z]+\d{2,} (e.g., DCTECH15, KRIPESH15, EUGENE20).
+ * Rejects pure dictionary words and URL query parameters (?ref=, ?aff=).
+ */
+export function sanitizePromoCode(rawCode?: string | null): string | null {
+  const cleaned = (rawCode || '').trim().toUpperCase().replace(/^["']|["']$/g, '');
+  if (!cleaned) return null;
+  if (cleaned.includes('REF=') || cleaned.includes('AFF=') || cleaned.includes('UTM_') || cleaned.includes('?') || cleaned.includes('=')) {
+    return null;
+  }
+  if (DICTIONARY_PROMO_STOPWORDS.has(cleaned)) {
+    return null;
+  }
+  if (!/^[A-Z]{2,}[A-Z0-9_-]*\d{2,}$/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Rule 4 mutually exclusive primary signal normalizer:
+ * Precedence: sponsored_video > ad_read > affiliate > unsponsored
+ */
+export function normalizeSignalType(
+  rawType: string | undefined,
+  hasAdsOrMonetization?: boolean
+): 'sponsored_video' | 'ad_read' | 'affiliate' | 'unsponsored' {
+  if (hasAdsOrMonetization === false || rawType === 'unsponsored') return 'unsponsored';
+  if (rawType === 'sponsored_video' || rawType === 'product_placement' || rawType === 'co_branding') {
+    return 'sponsored_video';
+  }
+  if (rawType === 'ad_read') return 'ad_read';
+  if (rawType === 'affiliate') return 'affiliate';
+  return hasAdsOrMonetization ? 'sponsored_video' : 'unsponsored';
+}
+
+export function normalizeBrandCandidate(rawBrand: string): { normalized: string; strippedPrefix: boolean } {
+  const base = rawBrand.replace(/\s*\[Needs Manual Verification\]$/i, '').trim();
+  const lower = base.toLowerCase();
+  if (BRAND_NORMALIZATION_MAP[lower]) {
+    return { normalized: BRAND_NORMALIZATION_MAP[lower], strippedPrefix: lower !== BRAND_NORMALIZATION_MAP[lower].toLowerCase() };
+  }
+  const prefixMatch = base.match(/^(?:get-|try-|use-|go-|click-|click)([a-zA-Z0-9]{3,})$/i);
+  if (prefixMatch) {
+    const rest = prefixMatch[1];
+    const mapped = BRAND_NORMALIZATION_MAP[rest.toLowerCase()] || rest.charAt(0).toUpperCase() + rest.slice(1);
+    return { normalized: mapped, strippedPrefix: true };
+  }
+  return { normalized: base, strippedPrefix: false };
+}
+
+export function sanitizeBrandLabel(
+  rawBrand: string | undefined,
+  channelName = '',
+  mentionType = ''
+): { label: string; isExternalBrand: boolean; isSelfPromotion: boolean; needsManualVerification: boolean; qaReason?: string } {
+  const trimmedRaw = (rawBrand || '').replace(/\s*\[Needs Manual Verification\]$/i, '').trim();
+  if (
+    !trimmedRaw ||
+    trimmedRaw.includes('Needs YOUTUBE_API_KEY') ||
+    trimmedRaw.includes('Needs YouTube Key') ||
+    trimmedRaw === 'Sponsor / Affiliate Detected' ||
+    trimmedRaw === 'Unattributed Commercial Signal' ||
+    trimmedRaw === 'None (No Ads)' ||
+    trimmedRaw === 'None (No Commercial Links Detected)' ||
+    trimmedRaw === 'None (Clean Video)' ||
+    trimmedRaw === 'Self-Promotion (Excluded)'
+  ) {
+    return {
+      label: trimmedRaw === 'Self-Promotion (Excluded)' ? 'Self-Promotion (Excluded)' : 'Unattributed Commercial Signal',
+      isExternalBrand: false,
+      isSelfPromotion: trimmedRaw === 'Self-Promotion (Excluded)',
+      needsManualVerification: false,
+    };
+  }
+
+  const { normalized: trimmed, strippedPrefix } = normalizeBrandCandidate(trimmedRaw);
+  const lower = trimmed.toLowerCase();
+  const alphaOnly = lower.replace(/[^a-z0-9]/g, '');
+
+  if (CLIENT_ARTIFACT_BLOCKLIST.has(lower) || alphaOnly.length <= 1) {
+    return {
+      label: 'Unattributed Commercial Signal',
+      isExternalBrand: false,
+      isSelfPromotion: false,
+      needsManualVerification: false,
+      qaReason: `Removed parsing artifact / non-brand "${trimmedRaw}"`,
+    };
+  }
+
+  const normChan = channelName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (lower === 'ibm' && (!normChan.includes('ibm') || mentionType === 'affiliate')) {
+    return {
+      label: 'Unattributed Commercial Signal',
+      isExternalBrand: false,
+      isSelfPromotion: false,
+      needsManualVerification: false,
+      qaReason: 'Filtered false-positive "Ibm" (channel is not IBM Technology)',
+    };
+  }
+
+  if (normChan && alphaOnly.length >= 3 && (normChan.includes(alphaOnly) || alphaOnly.includes(normChan))) {
+    return {
+      label: 'Self-Promotion (Excluded)',
+      isExternalBrand: false,
+      isSelfPromotion: true,
+      needsManualVerification: false,
+      qaReason: `Excluded self-promotion "${trimmed}" on channel "${channelName}"`,
+    };
+  }
+
+  const isSingleWord = !/\s/.test(trimmed);
+  if (isSingleWord && CLIENT_COMMON_SINGLE_WORDS.has(lower)) {
+    return {
+      label: `${trimmed} [Needs Manual Verification]`,
+      isExternalBrand: true,
+      isSelfPromotion: false,
+      needsManualVerification: true,
+      qaReason: `Flagged single common word "${trimmed}" with [Needs Manual Verification]`,
+    };
+  }
+
+  return {
+    label: trimmed,
+    isExternalBrand: true,
+    isSelfPromotion: false,
+    needsManualVerification: false,
+    qaReason: strippedPrefix ? `Normalized domain prefix "${trimmedRaw}" → "${trimmed}"` : undefined,
+  };
+}
+
+export function computeBrandSanitizationAudit(mentions: Mention[]): BrandSanitizationAudit {
+  let rawDetections = 0;
+  let filteredOut = 0;
+  let verifiedCount = 0;
+  let needsVerificationCount = 0;
+  let selfPromotionCount = 0;
+  const actionsSet = new Set<string>();
+
+  for (const m of mentions) {
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+    if (signal === 'unsponsored') continue;
+
+    const raw = (m.brand || '').trim();
+    if (
+      !raw ||
+      raw.startsWith('None') ||
+      raw.includes('Needs YOUTUBE_API_KEY') ||
+      raw.includes('Needs YouTube Key') ||
+      raw === 'Unattributed Commercial Signal'
+    ) {
+      continue;
+    }
+
+    rawDetections += 1;
+    const res = sanitizeBrandLabel(raw, m.channelName, signal);
+    if (res.qaReason) actionsSet.add(res.qaReason);
+
+    if (res.isSelfPromotion) {
+      filteredOut += 1;
+      selfPromotionCount += 1;
+    } else if (!res.isExternalBrand) {
+      filteredOut += 1;
+    } else if (res.needsManualVerification) {
+      needsVerificationCount += 1;
+    } else {
+      verifiedCount += 1;
+    }
+
+    if (m.code && !sanitizePromoCode(m.code)) {
+      actionsSet.add(`Excluded invalid/dictionary promo token "${m.code}"`);
+    }
+  }
+
+  const precisionPct = rawDetections > 0 ? Math.round((verifiedCount / rawDetections) * 100) : 100;
+  const requiresManualReviewWarning = rawDetections > 0 && precisionPct < 80;
+  const summaryLine =
+    rawDetections > 0
+      ? `${rawDetections} raw detections → ${filteredOut} filtered → ${verifiedCount} verified = ${precisionPct}% precision (automated audit of ${mentions.length} videos).`
+      : `0 raw external brand detections audited across ${mentions.length} videos (clean text-only scan).`;
+
+  return {
+    rawDetections,
+    filteredOut,
+    verifiedCount,
+    needsVerificationCount,
+    selfPromotionCount,
+    precisionPct,
+    requiresManualReviewWarning,
+    summaryLine,
+    actions: Array.from(actionsSet),
+  };
+}
+
+/**
+ * Rule 1 & Rule 9 Cross-Niche Opportunity Classifier:
+ * Frames adjacent verticals without claiming non-AI videos are "about AI".
+ */
+export function detectCrossNicheArbitrage(categoryOrNiche = '', videoTitle = ''): CrossNicheArbitrageInfo {
+  const combined = `${categoryOrNiche} ${videoTitle}`.toLowerCase();
+  const pitchAngle =
+    'AI brands can acquire attention in unsaturated verticals at lower CPM than saturated AI-niche videos.';
+
+  const verticals: Array<{ match: RegExp; vertical: string; reason: string }> = [
+    {
+      match: /real estate|property|realtor|mortgage|airbnb|landlord|housing/,
+      vertical: 'Real Estate',
+      reason: 'real estate investors and agents actively adopt AI CRM, lead-scoring, and property-analysis tools',
+    },
+    {
+      match: /finance|invest|stock|crypto|wealth|budget|tax|accounting|trading|index fund|credit card/,
+      vertical: 'Personal Finance & Investing',
+      reason: 'finance-focused viewers convert strongly on AI research, portfolio, and bookkeeping SaaS tools',
+    },
+    {
+      match: /education|study|scholarship|ielts|university|course|student|exam|edtech|tutoring/,
+      vertical: 'Education & EdTech',
+      reason: 'students and educators represent high-volume adopters of AI writing, research, and study assistants',
+    },
+    {
+      match: /design|figma|photoshop|ui\/ux|ux|graphic|video edit|blender|3d/,
+      vertical: 'Design & Creative Workflows',
+      reason: 'designers and editors frequently evaluate AI copilot plugins, generative assets, and workflow accelerators',
+    },
+    {
+      match: /productivity|notion|obsidian|excel|spreadsheet|project management|workflow|time management|desk setup/,
+      vertical: 'Productivity & Operations',
+      reason: 'productivity audiences actively purchase AI workspace, note-taking, and workflow automation software',
+    },
+  ];
+
+  for (const v of verticals) {
+    if (v.match.test(combined)) {
+      return {
+        isCrossNiche: true,
+        vertical: v.vertical,
+        audienceOverlapReason: v.reason,
+        framedSummary: `High-traffic ${v.vertical} video with zero commercial signals. Audience overlap with AI buyers: ${v.reason}.`,
+        pitchAngle,
+      };
+    }
+  }
+
+  const cleanVertical = categoryOrNiche && categoryOrNiche !== 'All Categories' ? categoryOrNiche : 'Tech / Creator';
+  const isAiCore = /\b(ai|artificial intelligence|llm|chatgpt|claude|gemini|gpt|agent|automation|saas)\b/i.test(combined);
+  return {
+    isCrossNiche: !isAiCore,
+    vertical: cleanVertical,
+    audienceOverlapReason: isAiCore
+      ? 'direct AI buyer intent across tool comparison and workflow tutorials'
+      : 'adjacent knowledge-worker audience that adopts AI SaaS and automation software',
+    framedSummary: isAiCore
+      ? `High-traffic ${cleanVertical} video with zero commercial signals detected in text sources.`
+      : `High-traffic ${cleanVertical} video with zero commercial signals. Audience overlap with AI buyers: adjacent knowledge-worker audience evaluating software workflows.`,
+    pitchAngle,
+  };
 }
 
 export function detectAgencyNetworks(leads: Lead[]): AgencyNetwork[] {
@@ -72,7 +407,7 @@ export function detectAgencyNetworks(leads: Lead[]): AgencyNetwork[] {
         totalSubscribers,
         combinedDailyViews,
         primaryNiche: channels[0]?.niche || 'Multi-Niche',
-        pitchRecommendation: `Bundled ${channels.length}-channel package (${combinedDailyViews.toLocaleString()} daily views)`,
+        pitchRecommendation: `Bundled ${channels.length}-channel package (${combinedDailyViews.toLocaleString()} Avg Daily Views Lifetime)`,
       };
     })
     .sort((a, b) => b.channels.length - a.channels.length || b.combinedDailyViews - a.combinedDailyViews);
@@ -135,18 +470,17 @@ export function calculateVelocityRatio(lead: Lead): VelocityClassification {
 }
 
 export function clusterMentionsByBrand(mentions: Mention[]): BrandCluster[] {
-  const paidMentions = mentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
+  const paidMentions = mentions.filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored');
   const map = new Map<string, BrandCluster>();
 
   for (const m of paidMentions) {
-    const isAttributed = Boolean(
-      m.brand &&
-        !m.brand.includes('Needs YOUTUBE_API_KEY') &&
-        !m.brand.includes('Needs YouTube Key') &&
-        m.brand !== 'Sponsor / Affiliate Detected' &&
-        m.brand !== 'None (No Ads)'
-    );
-    const brandName = isAttributed ? m.brand : 'Unattributed Sponsor / Affiliate Signal';
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+    const sanitized = sanitizeBrandLabel(m.brand, m.channelName, signal);
+    if (sanitized.isSelfPromotion) {
+      continue;
+    }
+    const isAttributed = sanitized.isExternalBrand;
+    const brandName = isAttributed ? sanitized.label : 'Unattributed Commercial Signal';
 
     if (!map.has(brandName)) {
       map.set(brandName, {
@@ -165,10 +499,11 @@ export function clusterMentionsByBrand(mentions: Mention[]): BrandCluster[] {
     const entry = map.get(brandName)!;
     entry.mentionCount += 1;
     entry.totalViews += m.viewCount || 0;
-    entry.adTypes[m.type] = (entry.adTypes[m.type] || 0) + 1;
-    if (m.code && !entry.codes.includes(m.code)) entry.codes.push(m.code);
+    entry.adTypes[signal] = (entry.adTypes[signal] || 0) + 1;
+    const validCode = sanitizePromoCode(m.code);
+    if (validCode && !entry.codes.includes(validCode)) entry.codes.push(validCode);
     if (!entry.channels.includes(m.channelName)) entry.channels.push(m.channelName);
-    entry.placements.push(m);
+    entry.placements.push({ ...m, type: signal, code: validCode });
   }
 
   return Array.from(map.values())
@@ -180,23 +515,23 @@ export function clusterMentionsByBrand(mentions: Mention[]): BrandCluster[] {
     .sort((a, b) => b.totalViews - a.totalViews || b.mentionCount - a.mentionCount);
 }
 
-const FORMAT_META: Record<string, { label: string; colorClass: string }> = {
-  affiliate: { label: 'Affiliate Link', colorClass: 'bg-emerald-500' },
-  sponsored_video: { label: 'Sponsored Video', colorClass: 'bg-blue-500' },
-  co_branding: { label: 'Co-Branding', colorClass: 'bg-purple-500' },
-  ad_read: { label: 'Ad Read', colorClass: 'bg-cyan-500' },
-  product_placement: { label: 'Product Placement', colorClass: 'bg-amber-500' },
+const FORMAT_META: Record<'sponsored_video' | 'ad_read' | 'affiliate', { label: string; colorClass: string }> = {
+  sponsored_video: { label: 'Paid Placement (sponsored_video)', colorClass: 'bg-blue-500' },
+  ad_read: { label: 'Ad Read Mention (ad_read)', colorClass: 'bg-cyan-500' },
+  affiliate: { label: 'Affiliate URL (affiliate)', colorClass: 'bg-emerald-500' },
 };
 
 export function computeAdFormatBreakdown(mentions: Mention[]): AdFormatMetric[] {
-  const paid = mentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
-  const totalsByType = new Map<string, { count: number; totalViews: number }>();
+  const commercial = mentions.filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored');
+  const totalsByType = new Map<'sponsored_video' | 'ad_read' | 'affiliate', { count: number; totalViews: number }>();
 
-  for (const m of paid) {
-    const cur = totalsByType.get(m.type) || { count: 0, totalViews: 0 };
+  for (const m of commercial) {
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+    if (signal === 'unsponsored') continue;
+    const cur = totalsByType.get(signal) || { count: 0, totalViews: 0 };
     cur.count += 1;
     cur.totalViews += m.viewCount || 0;
-    totalsByType.set(m.type, cur);
+    totalsByType.set(signal, cur);
   }
 
   const grandViews = Math.max(
@@ -207,8 +542,8 @@ export function computeAdFormatBreakdown(mentions: Mention[]): AdFormatMetric[] 
   return Array.from(totalsByType.entries())
     .map(([type, data]) => ({
       type,
-      label: FORMAT_META[type]?.label || type.replace('_', ' '),
-      colorClass: FORMAT_META[type]?.colorClass || 'bg-indigo-500',
+      label: FORMAT_META[type].label,
+      colorClass: FORMAT_META[type].colorClass,
       count: data.count,
       totalViews: data.totalViews,
       sharePct: Math.round((data.totalViews / grandViews) * 100),
@@ -220,13 +555,14 @@ export function analyzePromoCodes(mentions: Mention[]): PromoCodeIntel[] {
   const byBrand = new Map<string, { codes: Set<string>; count: number; views: number; url: string }>();
 
   for (const m of mentions) {
-    if (!m.code) continue;
-    const brandName =
-      m.brand && m.brand !== 'None (No Ads)' && m.brand !== 'Sponsor / Affiliate Detected'
-        ? m.brand
-        : `${m.channelName} Sponsor`;
+    const validCode = sanitizePromoCode(m.code);
+    if (!validCode) continue;
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+    const sanitized = sanitizeBrandLabel(m.brand, m.channelName, signal);
+    if (sanitized.isSelfPromotion) continue;
+    const brandName = sanitized.isExternalBrand ? sanitized.label : `${m.channelName} Commercial Signal`;
     const cur = byBrand.get(brandName) || { codes: new Set<string>(), count: 0, views: 0, url: m.videoUrl };
-    cur.codes.add(m.code);
+    cur.codes.add(validCode);
     cur.count += 1;
     cur.views += m.viewCount || 0;
     byBrand.set(brandName, cur);
@@ -237,16 +573,16 @@ export function analyzePromoCodes(mentions: Mention[]): PromoCodeIntel[] {
       const codes = Array.from(info.codes);
       const spendTier: PromoCodeIntel['spendTier'] =
         codes.length >= 2 || info.count >= 3
-          ? 'Aggressive Spend'
+          ? 'High-Frequency Activity'
           : info.count === 2
-          ? 'Multi-Creator'
-          : 'Creator-Specific / Testing';
+          ? 'Multi-Creator Activity'
+          : 'Single-Creator Testing';
       const counterStrategy =
-        spendTier === 'Aggressive Spend'
-          ? 'Pitch competitor with exclusive higher-discount landing code & multi-video bundle'
-          : spendTier === 'Multi-Creator'
-          ? 'Offer competing brand priority placement across unmonetized creators in same niche'
-          : 'Counter with risk-free affiliate CPA + exclusive creator vanity code';
+        spendTier === 'High-Frequency Activity'
+          ? 'Offer competing brand priority placement across Clean Videos Within Monetized Channels'
+          : spendTier === 'Multi-Creator Activity'
+          ? 'Pair clean adjacent-niche videos with dedicated affiliate or vanity code testing'
+          : 'Position cross-niche clean videos as lower-CPM test inventory';
       return {
         brand,
         codes,
@@ -296,8 +632,6 @@ export function computeGeographicArbitrage(leads: Lead[], cpmSettings: CpmSettin
 
   return tiers.map((t) => ({
     ...t,
-    dailyMinSpend: Math.round((t.dailyViews / 1000) * t.minCpm),
-    dailyMaxSpend: Math.round((t.dailyViews / 1000) * t.maxCpm),
     avgCpm: Number(((t.minCpm + t.maxCpm) / 2).toFixed(2)),
   }));
 }
@@ -421,17 +755,14 @@ export function computeDualProductComparison(
   for (const m of adSpendMentions) {
     const entry = ensureEntry(m);
     const views = m.viewCount || 0;
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
     p1Channels.add(entry.channelKey);
     p1Views += views;
     entry.adSpendVideos += 1;
     entry.adSpendViews += views;
-    if (
-      m.brand &&
-      m.brand !== 'None (No Ads)' &&
-      m.brand !== 'Sponsor / Affiliate Detected' &&
-      !m.brand.includes('Needs ')
-    ) {
-      entry.detectedBrands.add(m.brand);
+    const checked = sanitizeBrandLabel(m.brand, m.channelName, signal);
+    if (checked.isExternalBrand && !checked.isSelfPromotion) {
+      entry.detectedBrands.add(checked.label);
     }
     if (views > entry.topAdViews) {
       entry.topAdViews = views;
@@ -529,14 +860,14 @@ export function computeDualProductComparison(
 
   return {
     product1: {
-      label: labels.product1Label || 'Advertising Intelligence (Ad Spend)',
+      label: labels.product1Label || 'Competitor Commercial Activity',
       channelsCount: p1Channels.size,
       videosCount: adSpendMentions.length,
       totalViews: p1Views,
       avgViewsPerVideo: p1Avg,
     },
     product2: {
-      label: labels.product2Label || 'Untapped Creator Intelligence (No Ads)',
+      label: labels.product2Label || 'Clean Videos Within Monetized Channels',
       channelsCount: p2Channels.size,
       videosCount: untappedMentions.length,
       totalViews: p2Views,
@@ -551,4 +882,3 @@ export function computeDualProductComparison(
     opportunityMap,
   };
 }
-

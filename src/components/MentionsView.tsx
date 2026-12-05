@@ -2,7 +2,13 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Mention, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
 import { apiFetchJson } from '../utils/apiFetch';
-import { clusterMentionsByBrand } from '../utils/intelligence';
+import {
+  clusterMentionsByBrand,
+  normalizeSignalType,
+  detectCrossNicheArbitrage,
+  sanitizePromoCode,
+  TEXT_ONLY_CLEAN_DISCLAIMER,
+} from '../utils/intelligence';
 import {
   Search,
   Tag,
@@ -70,11 +76,16 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
   }, [initialMode]);
 
   const categories = Array.from(new Set(mentions.map((m) => m.category).filter(Boolean))) as string[];
-  const sponsoredCount = mentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored').length;
-  const untappedCount = mentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored').length;
+  const sponsoredCount = mentions.filter(
+    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+  ).length;
+  const untappedCount = mentions.filter(
+    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+  ).length;
 
   let filtered = mentions.filter((m) => {
     const q = searchTerm.toLowerCase();
+    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
     const matchSearch =
       m.brand.toLowerCase().includes(q) ||
       m.channelName.toLowerCase().includes(q) ||
@@ -86,11 +97,11 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
       monetizationMode === 'all'
         ? true
         : monetizationMode === 'sponsored'
-        ? Boolean(m.hasAdsOrMonetization && m.type !== 'unsponsored')
-        : !m.hasAdsOrMonetization || m.type === 'unsponsored';
+        ? signal !== 'unsponsored'
+        : signal === 'unsponsored';
 
     const matchDate = matchesDateWindow(m.daysSincePublished, dateWindow);
-    const matchType = typeFilter ? m.type === typeFilter : true;
+    const matchType = typeFilter ? signal === typeFilter : true;
     const matchCategory = categoryFilter ? m.category === categoryFilter : true;
     return matchSearch && matchMode && matchDate && matchType && matchCategory;
   });
@@ -129,7 +140,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
 
   const selectAllUntappedHighTraffic = () => {
     const untappedIds = filtered
-      .filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored')
+      .filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored')
       .map((m) => m.id);
     setSelectedIds(new Set(untappedIds));
   };
@@ -221,7 +232,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                   : 'bg-slate-950/70 text-slate-300 border-slate-800 hover:border-slate-700'
               }`}
             >
-              Sponsored ({sponsoredCount})
+              Commercial Signals ({sponsoredCount})
             </button>
 
             <button
@@ -237,7 +248,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
               }`}
             >
               <Gem className="w-3.5 h-3.5" />
-              <span>Untapped · No Ads ({untappedCount})</span>
+              <span>Clean Videos · Text-Only Scan ({untappedCount})</span>
             </button>
           </div>
 
@@ -336,13 +347,11 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
             onChange={(e) => setTypeFilter(e.target.value)}
             className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
           >
-            <option value="">All Ad Formats</option>
-            <option value="sponsored_video">Sponsored Video</option>
-            <option value="ad_read">Ad Read</option>
-            <option value="affiliate">Affiliate Link</option>
-            <option value="product_placement">Product Placement</option>
-            <option value="co_branding">Co-Branding</option>
-            <option value="unsponsored">Unsponsored / No Ads</option>
+            <option value="">All Signal Types</option>
+            <option value="sponsored_video">sponsored_video</option>
+            <option value="ad_read">ad_read</option>
+            <option value="affiliate">affiliate</option>
+            <option value="unsponsored">Clean Video (unsponsored)</option>
           </select>
 
           <div className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2">
@@ -352,8 +361,8 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
               onChange={(e) => setSortBy(e.target.value as any)}
               className="w-full bg-transparent text-xs text-white focus:outline-none"
             >
-              <option value="views" className="bg-slate-900">Sort: Most Viewed</option>
-              <option value="dailyViews" className="bg-slate-900">Sort: Daily Traffic</option>
+              <option value="views" className="bg-slate-900">Sort: Most Snapshot Views</option>
+              <option value="dailyViews" className="bg-slate-900">Sort: Avg Daily Views (Lifetime)</option>
               <option value="evergreen" className="bg-slate-900">Sort: Evergreen Score</option>
               <option value="date" className="bg-slate-900">Sort: Newest Published</option>
               <option value="brand" className="bg-slate-900">Sort: Brand Name (A–Z)</option>
@@ -524,7 +533,11 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
         <div className="space-y-4">
           {filtered.map((m) => {
             const isSelected = selectedIds.has(m.id);
-            const typeLabel = m.type === 'unsponsored' ? 'No Ads / Unsponsored' : m.type.replace('_', ' ');
+            const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization);
+            const isClean = signal === 'unsponsored';
+            const typeLabel = isClean ? 'Clean Video (Text-Only)' : signal;
+            const crossNiche = detectCrossNicheArbitrage(m.category || '', m.videoTitle);
+            const validCode = sanitizePromoCode(m.code);
             const exactWatchUrl =
               m.hasExplicitTimestamp && m.timestampSeconds > 0
                 ? `https://www.youtube.com/watch?v=${m.videoId}&t=${m.timestampSeconds}s`
@@ -540,7 +553,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                 className={`bg-slate-900/60 backdrop-blur-md rounded-2xl border p-4 sm:p-6 space-y-4 shadow-sm transition-all ${
                   isSelected
                     ? 'border-blue-500 ring-1 ring-blue-500/30'
-                    : !m.hasAdsOrMonetization
+                    : isClean
                     ? 'border-emerald-500/30 hover:border-emerald-500/50'
                     : 'border-slate-800 hover:border-slate-700'
                 }`}
@@ -588,8 +601,8 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-white text-sm sm:text-base">{m.brand}</span>
                           <span
-                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border capitalize ${
-                              !m.hasAdsOrMonetization
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                              isClean
                                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                                 : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
                             }`}
@@ -606,9 +619,9 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                               <Clock className="w-3 h-3" /> @ {m.timestampFormatted}
                             </a>
                           )}
-                          {m.isUntappedEvergreen && (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-600/20 text-emerald-300 border border-emerald-500/30">
-                              <Gem className="w-3 h-3" /> Untapped Evergreen
+                          {isClean && crossNiche.isCrossNiche && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                              <Gem className="w-3 h-3" /> Cross-Niche ({crossNiche.vertical})
                             </span>
                           )}
                           {typeof m.evergreenScore === 'number' && m.evergreenScore > 0 && (
@@ -627,8 +640,13 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                           {m.videoTitle} ↗
                         </a>
 
-                        <div className="text-xs text-slate-300 italic bg-slate-950/50 p-3 rounded-xl border border-slate-800/80 break-words">
-                          &quot;{m.snippet}&quot;
+                        <div className="text-xs text-slate-300 italic bg-slate-950/50 p-3 rounded-xl border border-slate-800/80 break-words space-y-1">
+                          <div>&quot;{m.snippet}&quot;</div>
+                          {isClean && (
+                            <div className="not-italic text-[11px] text-emerald-300/90">
+                              {crossNiche.framedSummary} {TEXT_ONLY_CLEAN_DISCLAIMER}
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-3 sm:gap-4 text-xs text-slate-400 flex-wrap">
@@ -637,12 +655,12 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                           </span>
                           {typeof m.viewCount === 'number' && m.viewCount > 0 && (
                             <span>
-                              Views: <strong className="text-slate-200">{m.viewCount.toLocaleString()}</strong>
+                              Snapshot Views: <strong className="text-slate-200">{m.viewCount.toLocaleString()}</strong>
                             </span>
                           )}
                           {typeof m.dailyViews === 'number' && m.dailyViews > 0 && (
                             <span>
-                              Velocity: <strong className="text-emerald-400">{m.dailyViews.toLocaleString()}/day</strong>
+                              Avg Daily Views (Lifetime): <strong className="text-emerald-400">{m.dailyViews.toLocaleString()}</strong>
                             </span>
                           )}
                           <span>
@@ -655,9 +673,9 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
 
                   {/* Right Actions */}
                   <div className="flex flex-col items-start lg:items-end gap-2.5 shrink-0 w-full lg:w-auto pl-8 lg:pl-0">
-                    {m.code && (
+                    {validCode && (
                       <div className="px-3 py-1.5 rounded-xl bg-blue-600/15 border border-blue-500/30 font-mono text-xs font-bold text-blue-400">
-                        Code: {m.code}
+                        Code: {validCode}
                       </div>
                     )}
 

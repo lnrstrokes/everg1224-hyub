@@ -197,17 +197,174 @@ function parseRealTimestamps(text: string): Array<{ seconds: number; formatted: 
   return results;
 }
 
+const PARSING_ARTIFACT_WORDS = new Set([
+  'go', 'play', 'guide', 'click', 'watch', 'join', 'try', 'get', 'free', 'learn',
+  'docs', 'blog', 'shop', 'store', 'tool', 'tools', 'app', 'course', 'courses',
+  'start', 'here', 'this', 'more', 'check', 'best', 'top', 'new', 'news', 'code',
+  'deal', 'link', 'links', 'video', 'channel', 'subscribe', 'follow', 'share',
+  'download', 'sign', 'read', 'test', 'demo', 'live', 'home', 'info', 'page',
+  'site', 'web', 'forms', 'drive', 'github', 'gist', 'medium', 'substack',
+  'bit', 'linktr', 'geni', 'amzn', 'tinyurl', 'rebrand', 't', 'x', 'goo', 'lnkd',
+  'antihost', 'shareasale', 'impact', 'partnerstack', 'cj', 'awin',
+]);
+
+const COMMON_SINGLE_WORDS = new Set([
+  'walter', 'fellow', 'tracking', 'resea',
+  'notion', 'gamma', 'jasper', 'clay', 'linear', 'pulse', 'spark', 'boost', 'flow',
+  'scale', 'orbit', 'nova', 'atlas', 'peak', 'edge', 'core', 'prime', 'mint',
+  'aura', 'leap', 'forge', 'wave', 'sync', 'beam', 'craft', 'frame', 'bridge',
+  'vault', 'radar', 'pilot', 'shift', 'matrix', 'nexus', 'vision', 'echo', 'helix',
+  'prism', 'beacon', 'compass', 'anchor', 'shield', 'crown', 'flame', 'bolt',
+  'flash', 'swift', 'rapid', 'smart', 'bright', 'clear', 'open', 'deep', 'fast',
+  'next', 'now', 'one', 'pro', 'plus', 'box', 'hub', 'lab', 'labs', 'studio',
+  'cloud', 'space', 'stack', 'base', 'desk', 'grid', 'list', 'plan', 'track',
+  'path', 'step', 'zone', 'spot', 'card', 'key', 'tag', 'mark', 'note', 'book',
+  'cast', 'mail', 'send', 'chat', 'talk', 'meet', 'call', 'work', 'team', 'club',
+  'camp', 'guild', 'pack', 'kit', 'art', 'snap', 'clip', 'zoom', 'loop', 'mind',
+  'brain', 'logic', 'sense', 'form', 'type', 'font', 'icon', 'logo', 'post',
+  'feed', 'port', 'gate', 'dock', 'node', 'mesh', 'root', 'seed', 'tree', 'leaf',
+  'rock', 'gold', 'star', 'moon', 'sun', 'sky', 'air', 'sea', 'fire', 'ice',
+  'snow', 'wind', 'rain', 'blue', 'red', 'green', 'black', 'white', 'silver',
+  'alpha', 'beta', 'delta', 'omega', 'sigma', 'ultra', 'mega', 'meta', 'omni',
+  'auto', 'flex', 'easy', 'simple', 'true', 'real', 'pure', 'solid', 'safe',
+  'trust', 'fair', 'wise', 'bold', 'keen', 'fresh', 'clean', 'focus', 'grow',
+  'rise', 'aim', 'win', 'ace', 'hero', 'champ', 'guru', 'sage', 'expert',
+  'master', 'mentor', 'coach', 'tutor', 'buddy', 'ally', 'partner',
+]);
+
+const SERVER_BRAND_NORMALIZATION_MAP: Record<string, string> = {
+  'get-ryze': 'Ryze',
+  'getryze': 'Ryze',
+  'clickhubspot': 'HubSpot',
+  'click-hubspot': 'HubSpot',
+  'hubspot': 'HubSpot',
+  'hostinger': 'Hostinger',
+  'higgsfield': 'Higgsfield',
+  'nordvpn': 'NordVPN',
+};
+
+const DICTIONARY_PROMO_STOPWORDS = new Set([
+  'FOR', 'AND', 'IMAGE', 'CHANGES', 'HEADS', 'PLATFORMS', 'NEEDS', 'SMARTER',
+  'BELOW', 'HERE', 'THIS', 'THAT', 'WITH', 'FROM', 'YOUR', 'MORE', 'FREE',
+  'BEST', 'SAVE', 'DEAL', 'OFFER', 'LINK', 'CODE', 'PROMO', 'COUPON', 'TRIAL',
+  'CLICK', 'JOIN', 'START', 'WATCH', 'LEARN', 'TODAY', 'VIDEOS', 'TOOLS',
+]);
+
+function sanitizeServerPromoCode(rawCode?: string | null): string | null {
+  const cleaned = (rawCode || '').trim().toUpperCase().replace(/^["']|["']$/g, '');
+  if (!cleaned) return null;
+  if (cleaned.includes('REF=') || cleaned.includes('AFF=') || cleaned.includes('UTM_') || cleaned.includes('?') || cleaned.includes('=')) {
+    return null;
+  }
+  if (DICTIONARY_PROMO_STOPWORDS.has(cleaned)) return null;
+  if (!/^[A-Z]{2,}[A-Z0-9_-]*\d{2,}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function normalizeServerBrandCandidate(rawBrand: string): { normalized: string; strippedPrefix: boolean } {
+  const base = rawBrand.replace(/\s*\[Needs Manual Verification\]$/i, '').trim();
+  const lower = base.toLowerCase();
+  if (SERVER_BRAND_NORMALIZATION_MAP[lower]) {
+    return {
+      normalized: SERVER_BRAND_NORMALIZATION_MAP[lower],
+      strippedPrefix: lower !== SERVER_BRAND_NORMALIZATION_MAP[lower].toLowerCase(),
+    };
+  }
+  const prefixMatch = base.match(/^(?:get-|try-|use-|go-|click-|click)([a-zA-Z0-9]{3,})$/i);
+  if (prefixMatch) {
+    const rest = prefixMatch[1];
+    const mapped = SERVER_BRAND_NORMALIZATION_MAP[rest.toLowerCase()] || rest.charAt(0).toUpperCase() + rest.slice(1);
+    return { normalized: mapped, strippedPrefix: true };
+  }
+  return { normalized: base, strippedPrefix: false };
+}
+
+function sanitizeDetectedBrand(
+  rawCandidate: string,
+  channelName = '',
+  channelHandle = '',
+  options: { explicitSponsorClause?: boolean; isAffiliateUrl?: boolean } = {}
+): { brand: string; isSelfPromotion: boolean; needsManualVerification: boolean; qaNote?: string } {
+  const rawCleaned = (rawCandidate || '').replace(/\s*\[Needs Manual Verification\]$/i, '').replace(/[.,!?:;]+$/, '').trim();
+  if (!rawCleaned) return { brand: '', isSelfPromotion: false, needsManualVerification: false };
+
+  const { normalized: cleaned, strippedPrefix } = normalizeServerBrandCandidate(rawCleaned);
+  const lower = cleaned.toLowerCase();
+  const alphaOnly = lower.replace(/[^a-z0-9]/g, '');
+
+  // Reject parsing artifacts & non-brands (e.g., Go, Play, Guide, Antihost)
+  if (PARSING_ARTIFACT_WORDS.has(lower) || alphaOnly.length <= 1) {
+    return { brand: '', isSelfPromotion: false, needsManualVerification: false, qaNote: `Filtered parsing artifact "${rawCleaned}"` };
+  }
+
+  const normChan = (channelName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normHandle = (channelHandle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  if (lower === 'ibm' && (!normChan.includes('ibm') || options.isAffiliateUrl || !options.explicitSponsorClause)) {
+    return {
+      brand: '',
+      isSelfPromotion: false,
+      needsManualVerification: false,
+      qaNote: 'Filtered false-positive "Ibm" (channel is not IBM Technology)',
+    };
+  }
+
+  // Exclude self-promotions (e.g., Intellipaat promoting Intellipaat)
+  if (
+    alphaOnly.length >= 3 &&
+    ((normChan && (normChan.includes(alphaOnly) || alphaOnly.includes(normChan))) ||
+      (normHandle && (normHandle.includes(alphaOnly) || alphaOnly.includes(normHandle))))
+  ) {
+    return {
+      brand: 'Self-Promotion (Excluded)',
+      isSelfPromotion: true,
+      needsManualVerification: false,
+      qaNote: `Excluded self-promotion "${cleaned}" matching channel "${channelName}"`,
+    };
+  }
+
+  // Tag ambiguous single common English words for manual QA
+  const isSingleWord = !/\s/.test(cleaned);
+  if (isSingleWord && COMMON_SINGLE_WORDS.has(lower)) {
+    return {
+      brand: `${cleaned} [Needs Manual Verification]`,
+      isSelfPromotion: false,
+      needsManualVerification: true,
+      qaNote: `Appended [Needs Manual Verification] to single common word "${cleaned}"`,
+    };
+  }
+
+  return {
+    brand: cleaned,
+    isSelfPromotion: false,
+    needsManualVerification: false,
+    qaNote: strippedPrefix ? `Stripped domain prefix "${rawCleaned}" → "${cleaned}"` : undefined,
+  };
+}
+
 // Helper: extract factual sponsor disclosures, monetization links, promo codes, and emails
-function extractCommercialSignals(text: string, hasPaidPlacementApiFlag = false) {
+function extractCommercialSignals(
+  text: string,
+  hasPaidPlacementApiFlag = false,
+  channelName = '',
+  channelHandle = ''
+) {
   const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g);
   const cleanEmails = (emailMatch || []).filter(
     (e) => !e.endsWith('.png') && !e.endsWith('.jpg') && !e.includes('example.com')
   );
 
-  const codeMatch = text.match(
-    /(?:use\s+code|promo\s+code|coupon\s+code|discount\s+code|code[:\s]+)\s*["']?([A-Z0-9_-]{3,20})["']?/i
+  const codeMatches = Array.from(
+    text.matchAll(/(?:use\s+code|promo\s+code|coupon\s+code|discount\s+code|code[:\s]+)\s*["']?([A-Z0-9_-]{3,20})["']?/gi)
   );
-  const promoCode = codeMatch ? codeMatch[1].toUpperCase() : null;
+  let promoCode: string | null = null;
+  for (const cm of codeMatches) {
+    const valid = sanitizeServerPromoCode(cm[1]);
+    if (valid) {
+      promoCode = valid;
+      break;
+    }
+  }
 
   const urlRegex = /https?:\/\/[^\s)>\]"']+/gi;
   const allUrls = text.match(urlRegex) || [];
@@ -249,6 +406,7 @@ function extractCommercialSignals(text: string, hasPaidPlacementApiFlag = false)
     'amzn.to',
     'amazon.',
     'geni.us',
+    'shareasale.com',
     'bit.ly',
     'linktr.ee',
     'patreon.com',
@@ -281,8 +439,10 @@ function extractCommercialSignals(text: string, hasPaidPlacementApiFlag = false)
     const lower = u.toLowerCase();
     return (
       monetizationDomains.some((d) => lower.includes(d)) ||
-      lower.includes('ref=') ||
-      lower.includes('aff=') ||
+      lower.includes('?ref=') ||
+      lower.includes('&ref=') ||
+      lower.includes('?aff=') ||
+      lower.includes('&aff=') ||
       lower.includes('utm_') ||
       lower.includes('via=') ||
       lower.includes('/sponsor')
@@ -292,44 +452,59 @@ function extractCommercialSignals(text: string, hasPaidPlacementApiFlag = false)
   const hasAdsOrMonetization =
     hasPaidPlacementApiFlag || sponsorLines.length > 0 || Boolean(promoCode) || hasMonetizationUrl;
 
-  let detectedBrand = '';
-  const sponsorByMatch = text.match(
-    /(?:sponsored by|partnered with|brought to you by|thanks to)\s+([A-Z][A-Za-z0-9.&-]{1,25})/
-  );
-  if (sponsorByMatch) {
-    detectedBrand = sponsorByMatch[1].replace(/[.,!?:;]$/, '');
-  } else if (hasAdsOrMonetization && nonSocialUrls.length > 0) {
-    try {
-      const host = new URL(nonSocialUrls[0]).hostname.replace(/^www\./, '');
-      const parts = host.split('.');
-      if (parts[0] && !['bit', 'linktr', 'geni', 'amzn', 't', 'goo'].includes(parts[0])) {
-        detectedBrand = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
-      }
-    } catch {
-      // ignore invalid url
-    }
-  }
-
-  let integrationType:
-    | 'sponsored_video'
-    | 'ad_read'
-    | 'affiliate'
-    | 'product_placement'
-    | 'co_branding'
-    | 'unsponsored' = 'unsponsored';
+  // Rule 4: Mutually exclusive classification (paid takes precedence over affiliate)
+  let integrationType: 'sponsored_video' | 'ad_read' | 'affiliate' | 'unsponsored' = 'unsponsored';
 
   if (hasAdsOrMonetization) {
     const lowerAll = text.toLowerCase();
-    if (lowerAll.includes('sponsored by') || lowerAll.includes('paid promotion') || hasPaidPlacementApiFlag) {
+    if (
+      hasPaidPlacementApiFlag ||
+      lowerAll.includes('sponsored by') ||
+      lowerAll.includes('paid promotion') ||
+      lowerAll.includes('in partnership with') ||
+      lowerAll.includes('brought to you by')
+    ) {
       integrationType = 'sponsored_video';
-    } else if (lowerAll.includes('thanks to') || lowerAll.includes('partner')) {
+    } else if (lowerAll.includes('thanks to') || lowerAll.includes('partnered with')) {
       integrationType = 'ad_read';
-    } else if (lowerAll.includes('co-brand') || lowerAll.includes('collab')) {
-      integrationType = 'co_branding';
-    } else if (promoCode || hasMonetizationUrl || lowerAll.includes('affiliate')) {
+    } else if (promoCode || hasMonetizationUrl || lowerAll.includes('affiliate') || nonSocialUrls.length > 0) {
       integrationType = 'affiliate';
     } else {
-      integrationType = 'product_placement';
+      integrationType = 'ad_read';
+    }
+  }
+
+  let detectedBrand = '';
+  const sponsorByMatch = text.match(
+    /(?:sponsored by|partnered with|brought to you by|thanks to|in partnership with)\s+([A-Z][A-Za-z0-9.&-]{1,25})/
+  );
+  if (sponsorByMatch) {
+    const sanitized = sanitizeDetectedBrand(sponsorByMatch[1], channelName, channelHandle, {
+      explicitSponsorClause: true,
+      isAffiliateUrl: integrationType === 'affiliate',
+    });
+    detectedBrand = sanitized.brand;
+  } else if (hasAdsOrMonetization && nonSocialUrls.length > 0) {
+    for (const candidateUrl of nonSocialUrls) {
+      try {
+        const host = new URL(candidateUrl).hostname.replace(/^www\./, '');
+        const parts = host.split('.');
+        if (parts[0] && !['bit', 'linktr', 'geni', 'amzn', 't', 'goo', 'shareasale'].includes(parts[0])) {
+          const rawPart = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
+          const sanitized = sanitizeDetectedBrand(rawPart, channelName, channelHandle, {
+            explicitSponsorClause: false,
+            isAffiliateUrl: integrationType === 'affiliate' || hasMonetizationUrl,
+          });
+          if (sanitized.brand && !sanitized.isSelfPromotion) {
+            detectedBrand = sanitized.brand;
+            break;
+          } else if (sanitized.isSelfPromotion) {
+            detectedBrand = sanitized.brand;
+          }
+        }
+      } catch {
+        // ignore invalid url
+      }
     }
   }
 
@@ -339,8 +514,10 @@ function extractCommercialSignals(text: string, hasPaidPlacementApiFlag = false)
     urls: nonSocialUrls,
     snippet: hasAdsOrMonetization
       ? sponsorLines[0] || lines.slice(0, 2).join(' — ').slice(0, 220)
-      : 'No sponsor disclosures, promo codes, or affiliate/monetization links detected in description or top comments.',
-    detectedBrand: hasAdsOrMonetization ? detectedBrand || 'Sponsor / Affiliate Detected' : 'None (No Ads)',
+      : 'Clean Video: Zero commercial signals detected in text sources (title, description, top comments). Text-based signals only; visual/verbal placements not detected.',
+    detectedBrand: hasAdsOrMonetization
+      ? detectedBrand || 'Unattributed Commercial Signal'
+      : 'None (Clean Video)',
     hasAdsOrMonetization,
     integrationType,
   };
@@ -362,13 +539,13 @@ function buildCommentDraft(
 ): string {
   const shortTitle = videoTitle.length > 55 ? `${videoTitle.slice(0, 52)}...` : videoTitle;
   if (!hasAdsOrMonetization) {
-    return `Hey ${channelName} — really enjoyed "${shortTitle}"! Your organic traffic and engagement here are impressive, and we noticed you haven't monetized this video with a brand sponsor yet. We'd love to add your channel to our vetted roster of creators eligible for paid brand sponsorships—where is the best place to send details?`;
+    return `Hey ${channelName} — really enjoyed "${shortTitle}"! Your audience engagement here stands out, and we didn't spot any commercial signals in the description. We're onboarding vetted creators for relevant AI/software placements—where is the best place to send partnership details?`;
   }
   const sponsorRef =
-    detectedBrand && detectedBrand !== 'None (No Ads)'
+    detectedBrand && !detectedBrand.startsWith('None') && detectedBrand !== 'Self-Promotion (Excluded)'
       ? `Also noticed the ${detectedBrand} integration fits your audience cleanly.`
       : `Your audience engagement on topics like this is super clear.`;
-  return `Hey ${channelName} — really appreciated the breakdown in "${shortTitle}". ${sponsorRef} We're onboarding select creators in this niche to our active sponsor roster for upcoming paid campaigns—where is the best place to send a quick brief?`;
+  return `Hey ${channelName} — really appreciated the breakdown in "${shortTitle}". ${sponsorRef} We're onboarding select creators to our vetted sponsor roster for upcoming integrations—where is the best place to send a quick brief?`;
 }
 
 async function verifyYouTubeVideoOEmbed(videoId: string): Promise<{
@@ -663,7 +840,12 @@ app.post('/api/youtube/search', async (req, res) => {
         const topComments = commentsByVideo.get(videoId) || [];
         const combinedText = `${description}\n${topComments.join('\n')}\n${chanDescription}`;
 
-        const signals = extractCommercialSignals(combinedText, hasPaidPlacement);
+        const signals = extractCommercialSignals(
+          combinedText,
+          hasPaidPlacement,
+          snippet.channelTitle || '',
+          chanSnippet.customUrl || ''
+        );
         const timestamps = parseRealTimestamps(`${description}\n${topComments.join('\n')}`);
 
         const sponsorChapter = timestamps.find((t) =>
@@ -735,7 +917,7 @@ app.post('/api/youtube/search', async (req, res) => {
             ? topComments.some((c) => c.includes('http') || /code|sponsor/i.test(c))
               ? 'Description & Comments'
               : 'Video Description'
-            : 'No Ads / Unsponsored',
+            : 'Clean Video (Text-only scan)',
           verifiedAt: publishedStr,
           viewCount,
           dailyViews,
@@ -759,8 +941,8 @@ app.post('/api/youtube/search', async (req, res) => {
             regionTier,
             country,
             commercialIntent: signals.hasAdsOrMonetization
-              ? `Monetized (${signals.urls.length} link${signals.urls.length === 1 ? '' : 's'})`
-              : 'No Ads / Eligible for Sponsor Roster',
+              ? `Monetized Channel (${signals.integrationType})`
+              : 'Clean Video (Zero Text Signals)',
             accessibility: signals.email ? 'Email Found' : 'No Email',
             email: signals.email,
             emailConfidence: signals.email ? 'Verified from YouTube Description/About' : null,
@@ -768,7 +950,14 @@ app.post('/api/youtube/search', async (req, res) => {
             niche: niche || cleanQuery,
             verifiedMentions: signals.hasAdsOrMonetization ? 1 : 0,
             activeSponsors:
-              signals.hasAdsOrMonetization && signals.detectedBrand !== 'None (No Ads)' ? [signals.detectedBrand] : [],
+              signals.hasAdsOrMonetization &&
+              signals.detectedBrand !== 'None (Clean Video)' &&
+              signals.detectedBrand !== 'None (No Commercial Links Detected)' &&
+              signals.detectedBrand !== 'None (No Ads)' &&
+              signals.detectedBrand !== 'Self-Promotion (Excluded)' &&
+              signals.detectedBrand !== 'Unattributed Commercial Signal'
+                ? [signals.detectedBrand]
+                : [],
             primaryType: signals.integrationType,
             hasAdsOrMonetization: signals.hasAdsOrMonetization,
             isUntappedEvergreen,
@@ -786,7 +975,13 @@ app.post('/api/youtube/search', async (req, res) => {
           if (signals.hasAdsOrMonetization) {
             existing.verifiedMentions += 1;
             existing.hasAdsOrMonetization = true;
-            if (signals.detectedBrand !== 'None (No Ads)' && !existing.activeSponsors.includes(signals.detectedBrand)) {
+            existing.commercialIntent = `Monetized Channel (${signals.integrationType})`;
+            if (
+              !signals.detectedBrand.startsWith('None') &&
+              signals.detectedBrand !== 'Self-Promotion (Excluded)' &&
+              signals.detectedBrand !== 'Unattributed Commercial Signal' &&
+              !existing.activeSponsors.includes(signals.detectedBrand)
+            ) {
               existing.activeSponsors.push(signals.detectedBrand);
             }
           }
@@ -1028,44 +1223,54 @@ Rules:
   }
 });
 
-// Brand Pitch Generator
+// Brand Pitch Generator (Intel Engine v3 — Zero Financial Claims + Cross-Niche Arbitrage)
 app.post('/api/ai/brand-pitch', async (req, res) => {
   const {
     targetBrand = 'Growth Partner',
     category = 'All Categories',
     untappedCount = 0,
     untappedTotalViews = 0,
-    untappedMonthlyViews = 0,
     competitorBrandsSummary = '',
     sampleCreators = [],
+    capturedAtUtc = `${new Date().toISOString().replace('T', ' ').substring(0, 16)} UTC`,
   } = req.body || {};
 
+  const disclaimer = `Snapshot captured via YouTube API on ${capturedAtUtc}. Views and metadata are dynamic and will change.`;
   const creatorLines = Array.isArray(sampleCreators)
     ? sampleCreators
         .slice(0, 8)
-        .map((c: any) => `- ${c.channelName} (${c.videoTitle} — ${c.viewCount?.toLocaleString() || 0} views, ${c.videoUrl})`)
+        .map(
+          (c: any) =>
+            `- ${c.channelName} ("${c.videoTitle}" — ${Number(c.viewCount || 0).toLocaleString()} Snapshot Views | Avg Daily Views (Lifetime): ${Number(
+              c.dailyViews || 0
+            ).toLocaleString()} | ${c.videoUrl})`
+        )
         .join('\n')
     : '';
 
-  const fallbackPitch = `Subject: Exclusive Access to ${Number(untappedTotalViews).toLocaleString()}+ Unmonetized Evergreen Views in ${category}
+  const fallbackPitch = `Subject: Cross-Niche Clean Video Inventory in ${category} (${Number(untappedTotalViews).toLocaleString()} Snapshot Views)
 
 Hi ${targetBrand} Partnerships Team,
 
-We just completed an audit of ${category} content on YouTube and uncovered two high-leverage signals for ${targetBrand}:
+We audited high-traffic YouTube creators across ${category} and identified an unsaturated placement opportunity for ${targetBrand}:
 
-1. Competitor Share of Voice:
-${competitorBrandsSummary || 'Competing brands are actively capturing high-intent creator inventory in this category.'}
+1. Competitor Commercial Activity Benchmark:
+${competitorBrandsSummary || 'Brands in saturated AI verticals are clustering around the same subset of monetized channels.'}
 
-2. Untapped Evergreen Inventory (Zero Competing Sponsors):
-We identified ${untappedCount} high-traffic evergreen videos generating ${Number(untappedTotalViews).toLocaleString()} cumulative views (${Number(untappedMonthlyViews).toLocaleString()} est. monthly views) that currently have ZERO sponsor links or ad integrations.
+2. Cross-Niche Clean Video Arbitrage (${untappedCount} Clean Videos):
+AI brands can acquire attention in unsaturated, high-traffic verticals at lower CPM than saturated AI-niche videos. We identified ${untappedCount} high-traffic videos with ${Number(
+    untappedTotalViews
+  ).toLocaleString()} cumulative Snapshot Views carrying ZERO detected text-based commercial signals (sponsored_video, ad_read, or affiliate) across titles, descriptions, or top comments (Text-based signals only; visual/verbal placements not detected).
 
-Sample Vetted Creators Ready for Activation:
-${creatorLines || 'Available upon request in our curated rate sheet.'}
+Sample Audited Videos:
+${creatorLines || 'Available upon request in our curated shortlist.'}
 
-Would you like us to send over the full creator roster and locked CPM package to claim this uncontested traffic before competitors move in?
+${disclaimer}
+
+Would you like us to share the sanitized creator shortlist so ${targetBrand} can test integrations, affiliate links, or pinned-comment placements?
 
 Best regards,
-Creator Partnerships & Intelligence Desk`;
+Creator Intelligence Desk`;
 
   const keys = resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
@@ -1076,20 +1281,21 @@ Creator Partnerships & Intelligence Desk`;
   try {
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Write a crisp, persuasive B2B sponsorship sales email pitching a brand ("${targetBrand}") on sponsoring a bundle of high-traffic, unmonetized YouTube creators using ONLY the exact factual numbers below:
+      contents: `You are Intel Engine v3. Write a concise B2B sponsorship outreach email pitching "${targetBrand}" on placing ads, affiliate links, or pinned comments on high-traffic clean YouTube videos using ONLY the factual metrics below:
 - Target Brand: ${targetBrand}
-- Category/Niche: ${category}
-- Untapped Evergreen Videos (No Ads): ${untappedCount} videos
-- Aggregated Total Views on Untapped Videos: ${Number(untappedTotalViews).toLocaleString()} views
-- Estimated Monthly Recurring Views: ${Number(untappedMonthlyViews).toLocaleString()} views/mo
-- Competitor Brand Activity Benchmark: ${competitorBrandsSummary || 'N/A'}
-- Sample Creator Videos:\n${creatorLines || 'N/A'}
+- Vertical / Niche: ${category}
+- Clean Videos (Zero Text Commercial Signals): ${untappedCount} videos
+- Cumulative Snapshot Views: ${Number(untappedTotalViews).toLocaleString()} Snapshot Views
+- Competitor Commercial Activity Benchmark: ${competitorBrandsSummary || 'N/A'}
+- Sample Videos:\n${creatorLines || 'N/A'}
 
-Rules:
-- Start with a punchy Subject line.
-- Lead with competitive FOMO (how many views competitors are already capturing) contrasted with the aggregated unmonetized evergreen views they can own exclusively.
-- Include the exact factual numbers above without inventing any metrics.
-- Keep it executive, under 240 words, with a clear CTA to share the vetted creator shortlist.`,
+Mandatory Rules:
+1. ZERO FINANCIAL CLAIMS: Never use "spend", "budget", or dollar estimates ("$X"). Use "Commercial Activity", "Monetization Effort", or "Signal Density".
+2. CROSS-NICHE ARBITRAGE: Highlight that AI brands can acquire attention in unsaturated verticals at lower CPM than saturated AI-niche videos. Never claim a non-AI video is "about AI"—explain audience overlap instead.
+3. METRIC LABELS: Label views as "Snapshot Views" and daily averages as "Avg Daily Views (Lifetime)".
+4. TEXT-ONLY SCAN CAVEAT: State that clean videos have zero text-based commercial signals detected (visual/verbal placements not detected).
+5. MANDATORY DISCLAIMER: Include verbatim: "${disclaimer}"
+6. Keep under 240 words with a clear CTA to review the sanitized creator shortlist.`,
     });
     rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
     res.json({ success: true, pitch: (response.text || '').trim() || fallbackPitch });
@@ -1098,84 +1304,94 @@ Rules:
   }
 });
 
-// Unique Article & Social Media Outreach Generator from Selected Report
+// Unique Article & Social Media Outreach Generator from Selected Report (Intel Engine v3)
 app.post('/api/reports/repurpose', async (req, res) => {
   const {
-    reportTitle = 'YouTube Sponsorship Intelligence Report',
+    reportTitle = 'YouTube Commercial Activity Intelligence Report',
     category = 'Creator Economy',
     channelsCount = 0,
     videosCount = 0,
     totalViews = 0,
+    capturedAtUtc = new Date().toISOString().replace('T', ' ').substring(0, 16) + ' UTC',
     markdown = '',
     mentions = [],
     format = 'article',
     customAngle = '',
   } = req.body || {};
 
+  const disclaimer = `Snapshot captured via YouTube API on ${capturedAtUtc}. Views and metadata are dynamic and will change.`;
   const topVideosText = Array.isArray(mentions)
     ? mentions
         .slice(0, 10)
         .map(
           (m: any) =>
-            `- ${m.channelName}: "${m.videoTitle}" (${Number(m.viewCount || 0).toLocaleString()} views | Brand: ${
-              m.brand
-            } | URL: ${m.videoUrl})`
+            `- ${m.channelName}: "${m.videoTitle}" (${Number(m.viewCount || 0).toLocaleString()} Snapshot Views | Avg Daily Views (Lifetime): ${Number(
+              m.dailyViews || 0
+            ).toLocaleString()} | Signal: ${m.type} | Brand: ${m.brand} | URL: ${m.videoUrl})`
         )
         .join('\n')
     : '';
 
   const fallbackByFormat: Record<string, string> = {
-    article: `# Original Market Analysis: What ${videosCount} Videos & ${Number(
+    article: `# Cross-Niche & Commercial Signal Audit: What ${videosCount} Videos & ${Number(
       totalViews
-    ).toLocaleString()} Views Reveal About ${category}
+    ).toLocaleString()} Snapshot Views Reveal About ${category}
 
-*Data Source: ${reportTitle} (${channelsCount} verified channels)*
+*Data Source: ${reportTitle} (${channelsCount} audited channels · Scope: top ${videosCount} results in "${category}"; not representative of entire YouTube)*
+*${disclaimer}*
 
-## The Hidden Arbitrage in ${category}
-Our latest live audit across **${channelsCount} YouTube channels** and **${videosCount} videos** uncovered **${Number(
+## Commercial Activity vs. Clean Videos Within Monetized Channels
+This API snapshot audited **${channelsCount} YouTube channels** and **${videosCount} videos**, capturing **${Number(
       totalViews
-    ).toLocaleString()} cumulative views**. ${
-      customAngle ? `Viewed through the lens of **${customAngle}**, ` : ''
-    }a clear split emerges between saturated ad placements and overlooked evergreen creator inventory.
+    ).toLocaleString()} Snapshot Views**. ${
+      customAngle ? `Examined through **${customAngle}**, ` : ''
+    }videos separate cleanly into mutually exclusive **Commercial Signals**: \`sponsored_video\` (paid placement), \`ad_read\` (verbal mention), \`affiliate\` (affiliate URL), and \`unsponsored\` (**Clean Video** — text-based signals only; visual/verbal placements not detected).
 
-## Verified Signals From the Dataset
-${topVideosText || markdown.slice(0, 900)}
+## Cross-Niche Arbitrage Value
+AI brands can acquire attention in unsaturated, high-traffic verticals at lower CPM than saturated AI-niche videos—targeting adjacent audience overlap rather than competing for the same saturated AI creator slots.
 
-## Strategic Takeaway
-Brands relying solely on top-10 influencer lists overpay for contested placements, while agile sponsors locking in high-velocity evergreen videos secure compounding visibility long after publication.`,
-    linkedin: `We just analyzed ${videosCount} YouTube videos (${Number(
+## Verified Signals From the API Snapshot
+${topVideosText || markdown.slice(0, 900)}`,
+    linkedin: `We audited a YouTube API snapshot of ${videosCount} videos (${Number(
       totalViews
-    ).toLocaleString()} total views across ${channelsCount} channels) in "${category}".
+    ).toLocaleString()} Snapshot Views across ${channelsCount} channels) in "${category}".
 
-${customAngle ? `Key perspective — ${customAngle}:\n\n` : ''}Here is what stood out from the live dataset:
-• Brands are actively deploying promo codes & dedicated integrations across proven mid-size creators.
-• Yet massive pockets of high-traffic evergreen videos still carry ZERO sponsor mentions.
+${customAngle ? `Focus — ${customAngle}:\n\n` : ''}Key findings from the mutually exclusive signal audit:
+• Commercial Signals are partitioned into paid placements (sponsored_video), verbal mentions (ad_read), and affiliate URLs (affiliate)—zero double-counting.
+• Clean Videos Within Monetized Channels show zero text-based commercial signals (visual/verbal placements not detected).
+• Cross-Niche Arbitrage: AI brands can acquire attention in unsaturated, high-traffic verticals at lower CPM than saturated AI-niche videos.
 
-Want the full breakdown or creator shortlist from "${reportTitle}"? Comment "INTEL" or send a DM and I'll share the verified links.`,
-    x_thread: `1/ We just audited ${videosCount} YouTube videos in ${category} (${Number(
+Scope: covers "${category}", top ${videosCount} results (not representative of entire YouTube).
+${disclaimer}`,
+    x_thread: `1/ API Snapshot: Audited ${videosCount} YouTube videos in "${category}" (${Number(
       totalViews
-    ).toLocaleString()} total views across ${channelsCount} creators).
+    ).toLocaleString()} Snapshot Views across ${channelsCount} channels).
 
-Here is where sponsors are spending—and the untapped gap most marketing teams miss 🧵👇
+Mutually exclusive Commercial Signal breakdown—no double-counting, no speculative budget claims 🧵👇
 
-2/ Active brands are concentrating budgets on repeatable video formats (tutorials, comparisons, workflow breakdowns) where evergreen search keeps feeding clicks every week.
+2/ Every video carries ONE primary signal: sponsored_video > ad_read > affiliate > Clean Video (unsponsored).
 
-3/ Yet in our report "${reportTitle}", multiple high-velocity videos still had ZERO affiliate or sponsor links attached.
+3/ Clean Videos Within Monetized Channels show zero text-based commercial signals (text-based signals only; visual/verbal placements not detected).
 
-4/ Top verified examples from this audit:
+4/ Cross-niche arbitrage: AI brands can acquire attention in unsaturated, high-traffic verticals at lower CPM than saturated AI-niche videos.
+
+5/ Top snapshot records:
 ${mentions
   .slice(0, 3)
-  .map((m: any) => `• ${m.channelName} (${Number(m.viewCount || 0).toLocaleString()} views)`)
+  .map((m: any) => `• ${m.channelName} (${Number(m.viewCount || 0).toLocaleString()} Snapshot Views · ${m.type})`)
   .join('\n')}
 
-5/ Want the curated creator spreadsheet or sponsorship pitch pack? Reply or DM "REPORT".`,
-    social_outreach: `Hey [Name] — I noticed your team invests heavily in ${category} growth. We just finished an original audit of ${videosCount} YouTube videos (${Number(
+6/ Scope: top ${videosCount} results in "${category}" (not representative of entire YouTube).
+${disclaimer}`,
+    social_outreach: `Hey [Name] — I audited a YouTube API snapshot of ${videosCount} videos (${Number(
       totalViews
-    ).toLocaleString()} total views across ${channelsCount} creators) in "${reportTitle}"${
+    ).toLocaleString()} Snapshot Views across ${channelsCount} channels) in "${category}"${
       customAngle ? ` focusing on ${customAngle}` : ''
     }.
 
-We mapped both the exact views competitors are buying AND high-traffic evergreen creators with zero current sponsors. Happy to send over the 1-page breakdown—worth a quick look?`,
+We partitioned mutually exclusive Commercial Signals (sponsored_video vs. ad_read vs. affiliate) and isolated Clean Videos (text-based signals only; visual/verbal placements not detected). AI brands can acquire attention in unsaturated, high-traffic verticals at lower CPM than saturated AI-niche videos.
+
+(${disclaimer}) Want the sanitized shortlist?`,
   };
 
   const keys = resolveKeys(req);
@@ -1189,40 +1405,44 @@ We mapped both the exact views competitors are buying AND high-traffic evergreen
 
   const formatInstructions: Record<string, string> = {
     article:
-      'Write a deeply original, publication-ready blog/Substack article (550–750 words) with an engaging headline, data-backed subheadings, unique analytical commentary, and natural citations of the factual channels/videos.',
+      'Write an original, publication-ready analysis article (500–700 words) using the 7 Intel Engine rules, citing verified channels and Snapshot Views.',
     linkedin:
-      'Write a high-converting LinkedIn thought-leadership post (180–260 words) with a crisp hook, bullet takeaways citing real numbers from the report, and a conversational CTA.',
+      'Write a crisp LinkedIn post (180–260 words) highlighting mutually exclusive signal types, Clean Videos Within Monetized Channels, and cross-niche arbitrage.',
     x_thread:
-      'Write a 5–7 tweet X/Twitter thread numbered 1/, 2/, etc., unpacking non-obvious insights from the report with sharp hooks and real data points.',
+      'Write a 5–7 tweet X/Twitter thread numbered 1/, 2/, etc., unpacking the audited Commercial Signals and Clean Video arbitrage without financial claims.',
     social_outreach:
-      'Write 2 distinct, non-spammy social media DM / email outreach variations (Variation A: For Brands/CMOs; Variation B: For Creators/Partners) directly referencing the findings in this selected report.',
+      'Write 2 non-spammy outreach variations (Variation A: For AI Brands; Variation B: For Clean-Video Creators) grounded strictly in verified findings.',
   };
 
   try {
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `You are an original editorial strategist creating 100% unique content derived strictly from the selected intelligence report below.
+      contents: `You are Intel Engine v3, a YouTube Competitive Intelligence System. Generate 100% original content strictly from the audited report below.
 
 Selected Report Title: ${reportTitle}
-Category: ${category}
-Channels Analyzed: ${channelsCount}
+Vertical / Scope: ${category} (top ${videosCount} results; not representative of entire YouTube)
+Channels Audited: ${channelsCount}
 Videos Analyzed: ${videosCount}
-Cumulative Views: ${Number(totalViews).toLocaleString()}
-Target Content Format: ${format}
-Custom Angle / Audience Focus: ${customAngle || 'Unique industry insight & sponsor arbitrage opportunity'}
+Snapshot Views: ${Number(totalViews).toLocaleString()}
+Target Format: ${format}
+Custom Angle: ${customAngle || 'Cross-niche arbitrage & Commercial Signal Density'}
 
-Task Instructions:
+Task:
 ${formatInstructions[format] || formatInstructions.article}
 
-Factual Video References in This Report:
+Verified Video Records:
 ${topVideosText || 'None'}
 
-Report Briefing Excerpt:
+Briefing Excerpt:
 ${String(markdown).slice(0, 2200)}
 
-Strict Rules:
-- Cite ONLY channels, view numbers, brands, and URLs present in the report data above. Do not fabricate metrics.
-- Make the writing voice fresh, insightful, and non-generic—avoid cliché AI filler phrases.`,
+INTEL ENGINE v3 RULES (ZERO TOLERANCE):
+1. ZERO FINANCIAL CLAIMS: Never say "spend", "budget", or "paid $X". Use "Commercial Activity", "Monetization Effort", or "Signal Density".
+2. MANDATORY API DISCLAIMER: Include verbatim: "${disclaimer}"
+3. TERMINOLOGY PRECISION: Use "Commercial Signal" (not "commercial link"), "Snapshot Views", "Avg Daily Views (Lifetime)", and "Clean Videos Within Monetized Channels" (with "Text-based signals only; visual/verbal placements not detected.").
+4. MUTUALLY EXCLUSIVE SIGNALS: Never conflate sponsored_video, ad_read, and affiliate.
+5. CROSS-NICHE FRAMING: Never claim a non-AI video is "about AI"; explain audience overlap and note that AI brands can acquire attention in unsaturated verticals at lower CPM than saturated AI-niche videos.
+6. SANITIZATION: Exclude parsing artifacts and self-promotions; keep [Needs Manual Verification] tags intact.`,
     });
     rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
     res.json({
@@ -1394,41 +1614,186 @@ app.post('/api/enrich', async (req, res) => {
   }
 });
 
-// Live Fresh Report Synthesis
+// Live Fresh Report Synthesis (Intel Engine v3 — 7-Section Structure & Precision Audit)
 app.post('/api/reports/generate', async (req, res) => {
-  const { query, reportTitle, leads = [], mentions = [] } = req.body || {};
+  const { query, reportTitle, leads = [], mentions = [], capturedAtUtc } = req.body || {};
   if (!Array.isArray(leads) || leads.length === 0) {
     return res.status(400).json({ error: 'Select or search at least 1 channel/video to build a factual report.' });
   }
 
+  const utcStamp =
+    typeof capturedAtUtc === 'string' && capturedAtUtc.trim()
+      ? capturedAtUtc.trim()
+      : `${new Date().toISOString().replace('T', ' ').substring(0, 16)} UTC`;
+  const disclaimer = `Snapshot captured via YouTube API on ${utcStamp}. Views and metadata are dynamic and will change.`;
+
   const keys = resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
 
-  const factualSummary = leads
-    .slice(0, 40)
-    .map(
-      (l: any) =>
-        `- Channel: ${l.channelName} (${l.handle}) | Country: ${l.country} | Subs: ${l.subscribers || 'N/A'} | Daily Views: ${
-          l.dailyViews || 'N/A'
-        } | Monetization: ${l.commercialIntent} | Video: ${l.topVideoTitle || ''} (${l.topVideoUrl || ''}) | Email: ${
-          l.email || 'None'
+  let rawBrandCount = 0;
+  let filteredOutCount = 0;
+  let verifiedBrandCount = 0;
+  let manualVerifyCount = 0;
+
+  const sanitizedMentions = mentions.map((m: any) => {
+    const rawType = m.type || (m.hasAdsOrMonetization ? 'sponsored_video' : 'unsponsored');
+    const signal =
+      rawType === 'product_placement' || rawType === 'co_branding' ? 'sponsored_video' : rawType;
+    const isCommercial = Boolean(m.hasAdsOrMonetization && signal !== 'unsponsored');
+
+    const rawBrand = String(m.brand || '').trim();
+    const hasRawBrand =
+      isCommercial &&
+      Boolean(rawBrand) &&
+      !rawBrand.startsWith('None') &&
+      rawBrand !== 'Unattributed Commercial Signal' &&
+      !rawBrand.includes('Needs YouTube Key') &&
+      !rawBrand.includes('Needs YOUTUBE_API_KEY');
+
+    const checked = sanitizeDetectedBrand(rawBrand, m.channelName || '', '', {
+      explicitSponsorClause: signal === 'sponsored_video' || signal === 'ad_read',
+      isAffiliateUrl: signal === 'affiliate',
+    });
+
+    if (hasRawBrand) {
+      rawBrandCount += 1;
+      if (checked.isSelfPromotion || !checked.brand) filteredOutCount += 1;
+      else if (checked.needsManualVerification) manualVerifyCount += 1;
+      else verifiedBrandCount += 1;
+    }
+
+    const cleanCode = sanitizeServerPromoCode(m.code);
+
+    return {
+      ...m,
+      signal,
+      code: cleanCode,
+      sanitizedBrand: !isCommercial
+        ? 'None (Clean Video)'
+        : checked.isSelfPromotion
+        ? 'Self-Promotion (Excluded)'
+        : checked.brand || 'Unattributed Commercial Signal',
+      qaNote: checked.qaNote,
+    };
+  });
+
+  const precisionPct = rawBrandCount > 0 ? Math.round((verifiedBrandCount / rawBrandCount) * 100) : 100;
+  const precisionLine =
+    rawBrandCount > 0
+      ? `${rawBrandCount} raw detections → ${filteredOutCount} filtered → ${verifiedBrandCount} verified = ${precisionPct}% precision (automated audit of ${sanitizedMentions.length} videos).${
+          precisionPct < 80 ? ' Data requires manual verification before outreach.' : ''
         }`
+      : `0 raw external brand detections audited across ${sanitizedMentions.length} videos.`;
+
+  const qaNotes = Array.from(new Set(sanitizedMentions.map((m: any) => m.qaNote).filter(Boolean)));
+  const sponsoredVideos = sanitizedMentions.filter((m: any) => m.hasAdsOrMonetization && m.signal === 'sponsored_video');
+  const adReadVideos = sanitizedMentions.filter((m: any) => m.hasAdsOrMonetization && m.signal === 'ad_read');
+  const affiliateVideos = sanitizedMentions.filter((m: any) => m.hasAdsOrMonetization && m.signal === 'affiliate');
+  const cleanVideos = sanitizedMentions.filter((m: any) => !m.hasAdsOrMonetization || m.signal === 'unsponsored');
+
+  const commercialCount = sponsoredVideos.length + adReadVideos.length + affiliateVideos.length;
+  const totalViews = sanitizedMentions.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
+  const sponsoredViews = sponsoredVideos.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
+  const adReadViews = adReadVideos.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
+  const affiliateViews = affiliateVideos.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
+  const cleanViews = cleanVideos.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
+
+  const scopeLine = `This report covers "${query || reportTitle || 'YouTube Search'}", top ${sanitizedMentions.length} results. Not representative of entire YouTube.`;
+
+  const brandRowsMap = new Map<string, { count: number; views: number; types: Set<string> }>();
+  for (const m of sanitizedMentions) {
+    if (
+      m.signal === 'unsponsored' ||
+      m.sanitizedBrand === 'Self-Promotion (Excluded)' ||
+      m.sanitizedBrand === 'Unattributed Commercial Signal' ||
+      m.sanitizedBrand.startsWith('None')
+    ) {
+      continue;
+    }
+    const cur = brandRowsMap.get(m.sanitizedBrand) || { count: 0, views: 0, types: new Set<string>() };
+    cur.count += 1;
+    cur.views += Number(m.viewCount || 0);
+    cur.types.add(m.signal);
+    brandRowsMap.set(m.sanitizedBrand, cur);
+  }
+  const topBrandsText = Array.from(brandRowsMap.entries())
+    .sort((a, b) => b[1].views - a[1].views)
+    .slice(0, 15)
+    .map(
+      ([brand, b]) =>
+        `- **${brand}**: ${b.count} signal(s) · ${b.views.toLocaleString()} Snapshot Views · Signal(s): ${Array.from(b.types).join(', ')}`
     )
     .join('\n');
 
-  const mentionSummary = mentions
-    .slice(0, 50)
+  const cleanSpotlightText = [...cleanVideos]
+    .sort((a: any, b: any) => Number(b.viewCount || 0) - Number(a.viewCount || 0))
+    .slice(0, 10)
     .map(
       (m: any) =>
-        `- Brand: ${m.brand} | Ad Type: ${m.type} | Views: ${m.viewCount || 0} | Published: ${m.verifiedAt} | Channel: ${
-          m.channelName
-        } | Video: ${m.videoTitle} (${m.videoUrl}) | Promo Code: ${m.code || 'None'}`
+        `- **${m.channelName}** — "${m.videoTitle}" (${Number(m.viewCount || 0).toLocaleString()} Snapshot Views | Avg Daily Views (Lifetime): ${Number(
+          m.dailyViews || 0
+        ).toLocaleString()} | ${m.videoUrl})`
     )
     .join('\n');
 
-  const fallbackMd = `# ${reportTitle || `Live Briefing: ${query || 'YouTube Intelligence'}`}\n\n## Verified Channels (${
-    leads.length
-  })\n${factualSummary}\n\n## Verified Video Mentions (${mentions.length})\n${mentionSummary}`;
+  const factualSummary = leads
+    .slice(0, 30)
+    .map(
+      (l: any) =>
+        `- Channel: ${l.channelName} (${l.handle}) | Country: ${l.country} | Subs: ${l.subscribers || 'N/A'} | Avg Daily Views (Lifetime): ${
+          l.dailyViews || 'N/A'
+        } | Commercial Signal: ${l.commercialIntent} | Video: ${l.topVideoTitle || ''} (${l.topVideoUrl || ''})`
+    )
+    .join('\n');
+
+  const mentionSummary = sanitizedMentions
+    .slice(0, 40)
+    .map(
+      (m: any) =>
+        `- Brand: ${m.sanitizedBrand} | Signal: ${m.signal} | Snapshot Views: ${m.viewCount || 0} | Avg Daily Views (Lifetime): ${
+          m.dailyViews || 0
+        } | Channel: ${m.channelName} | Video: ${m.videoTitle} (${m.videoUrl}) | Promo Code: ${m.code || 'None'}`
+    )
+    .join('\n');
+
+  const fallbackMd = `# ${reportTitle || `Intel Engine v3 Audit: ${query || 'YouTube Intelligence'}`}
+
+*${disclaimer}*
+
+## 1. Executive Summary
+- **Headline Finding**: ${commercialCount} of ${sanitizedMentions.length} videos carried a commercial signal; ${cleanVideos.length} were Clean Videos Within Monetized Channels.
+- **Scope Boundary**: ${scopeLine}
+- **Channel Definition**: *Monetized Channel = channel with ≥1 commercial signal detected across any audited video.*
+- **Channels Audited**: ${leads.length} · **Videos Analyzed**: ${sanitizedMentions.length} · **Snapshot Views**: ${totalViews.toLocaleString()}
+
+## 2. Signal Breakdown (Mutually Exclusive)
+- **Paid Placement (\`sponsored_video\`)**: ${sponsoredVideos.length} videos · ${sponsoredViews.toLocaleString()} Snapshot Views
+- **Ad Read Mention (\`ad_read\`)**: ${adReadVideos.length} videos · ${adReadViews.toLocaleString()} Snapshot Views
+- **Affiliate URL (\`affiliate\`)**: ${affiliateVideos.length} videos · ${affiliateViews.toLocaleString()} Snapshot Views
+- **Clean Video (\`unsponsored\`)**: ${cleanVideos.length} videos · ${cleanViews.toLocaleString()} Snapshot Views *(Text-based signals only; visual/verbal placements not detected.)*
+
+## 3. Top Brands (Sanitized)
+- **Precision Metric**: ${precisionLine}
+${topBrandsText || '- No verified external brand names extracted in this sample.'}
+
+## 4. Clean Video Spotlight
+*Disclaimer: Text-based signals only; visual/verbal placements not detected.*
+${cleanSpotlightText || '- No Clean Videos (`unsponsored`) in this selection.'}
+
+## 5. Cross-Niche Opportunities
+- **Value Proposition**: AI brands can acquire attention in unsaturated, high-traffic verticals at lower CPM than saturated AI-niche videos.
+- When targeting clean videos outside core AI topics, frame placement around verified audience workflow overlap (real estate CRMs, finance/tax analytics, EdTech, design/productivity tools) rather than claiming the video is about AI.
+
+## 6. Data QA Log
+- **Zero Financial Claims**: Removed "spend"/"budget" wording; replaced with Commercial Activity and Signal Density.
+- **Metric Labels Standardized**: Used "Snapshot Views" and "Avg Daily Views (Lifetime)" (\`Snapshot Views ÷ Days Since Published\`).
+- **Sanitization Precision**: ${precisionLine}${manualVerifyCount > 0 ? ` (${manualVerifyCount} single-word detections tagged [Needs Manual Verification]).` : ''}
+${qaNotes.length > 0 ? qaNotes.map((n) => `- **Filter Action**: ${n}`).join('\n') : '- **Filter Action**: Applied domain prefix stripping, promo dictionary filtering, and self-promotion exclusion.'}
+
+## 7. Visual Cards & Audited Ledger
+Open **Report Visual Studio** below to export Rule 7 compliant PNG cards (API SNAPSHOT badge, #F1F5F9 / #CBD5E1 typography, single-metric bars).
+
+${factualSummary}`;
 
   if (!ai) {
     return res.json({
@@ -1440,26 +1805,63 @@ app.post('/api/reports/generate', async (req, res) => {
   try {
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Generate a factual, executive sponsorship intelligence briefing strictly based ONLY on the verified search data below (${leads.length} channels, ${mentions.length} videos). Do NOT invent any channels, numbers, emails, or URLs not present in the input. Include exact clickable YouTube video URLs where provided.
+      contents: `You are Intel Engine v3 — a YouTube Competitive Intelligence System. Produce a rigorous 7-section Markdown report strictly from the verified records below.
 
 Report Title: ${reportTitle || query || 'Custom Selection Briefing'}
+Scope Boundary: ${scopeLine}
+Precision Metric: ${precisionLine}
 
-Verified Channels (Top 40):
-${factualSummary}
+INTEL ENGINE v3 RULES (MANDATORY):
+1. ZERO FINANCIAL CLAIMS: Never use "spend", "budget", or "paid $X". Use "Commercial Activity", "Monetization Effort", or "Signal Density".
+2. MANDATORY API DISCLAIMER: Include verbatim near top: "${disclaimer}"
+3. MUTUALLY EXCLUSIVE SIGNALS (no double-counting): sponsored_video (${sponsoredVideos.length} vids, ${sponsoredViews} views), ad_read (${adReadVideos.length} vids, ${adReadViews} views), affiliate (${affiliateVideos.length} vids, ${affiliateViews} views), unsponsored Clean Video (${cleanVideos.length} vids, ${cleanViews} views).
+4. METRIC DEFINITIONS: Define "Monetized Channel = channel with ≥1 commercial signal detected across any audited video." Use "Snapshot Views" and "Avg Daily Views (Lifetime)" (never "Daily Views" or "Velocity"). Use "Commercial Signal" (not "commercial link").
+5. CLEAN VIDEO DISCLAIMER: Every clean video section must include: "Text-based signals only; visual/verbal placements not detected."
+6. CROSS-NICHE ARBITRAGE: Frame non-AI clean videos by audience overlap (never falsely claim they are "about AI") and note that AI brands can acquire attention in unsaturated verticals at lower CPM than saturated AI-niche videos.
+7. SANITIZATION: Keep [Needs Manual Verification] tags; exclude self-promotions and parsing artifacts.
 
-Verified Videos & Brand Mentions (Top 50):
+Verified Records:
 ${mentionSummary}
 
-Format in clean Markdown with:
-1. Executive Summary (factual counts, total views, brand vs. untapped no-ad breakdown)
-2. Top Brands by Mention Volume, Total Sponsored Views & Ad Formats Used
-3. High-Traffic Untapped Evergreen Videos (No Ads / Eligible for Sponsor Roster)
-4. Recommended Brand Pitch & Creator Outreach Actions`,
+QA Audit Notes:
+${qaNotes.join('\n') || 'Applied brand prefix stripping, artifact/self-promotion exclusion, and promo regex filtering.'}
+
+REQUIRED 7-SECTION STRUCTURE:
+## 1. Executive Summary
+## 2. Signal Breakdown
+## 3. Top Brands
+## 4. Clean Video Spotlight
+## 5. Cross-Niche Opportunities
+## 6. Data QA Log
+## 7. Visual Cards`,
     });
     rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
     res.json({ success: true, reportMarkdown: response.text || fallbackMd });
   } catch {
     res.json({ success: true, reportMarkdown: fallbackMd });
+  }
+});
+
+// Safe same-origin YouTube thumbnail proxy for CORS-clean Canvas PNG export (strict 11-char ID allowlist)
+app.get('/api/proxy/thumbnail', async (req, res) => {
+  const rawId = typeof req.query.videoId === 'string' ? req.query.videoId.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(rawId)) {
+    return res.status(400).json({ error: 'Invalid videoId parameter.' });
+  }
+
+  try {
+    const targetUrl = `https://i.ytimg.com/vi/${rawId}/hqdefault.jpg`;
+    const upstream = await fetch(targetUrl);
+    if (!upstream.ok) {
+      return res.status(404).json({ error: 'Thumbnail unavailable.' });
+    }
+    const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(buffer);
+  } catch {
+    return res.status(502).json({ error: 'Failed to load video thumbnail.' });
   }
 });
 

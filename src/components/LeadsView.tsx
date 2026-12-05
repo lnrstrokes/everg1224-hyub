@@ -1,7 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { Lead, ViewMode, CpmSettings, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
-import { detectAgencyNetworks, calculateVelocityRatio, AgencyNetwork } from '../utils/intelligence';
+import {
+  detectAgencyNetworks,
+  calculateVelocityRatio,
+  detectCrossNicheArbitrage,
+  TEXT_ONLY_CLEAN_DISCLAIMER,
+  AgencyNetwork,
+} from '../utils/intelligence';
 import {
   Search,
   LayoutGrid,
@@ -25,7 +31,7 @@ import {
 
 interface LeadsViewProps {
   leads: Lead[];
-  cpmSettings: CpmSettings;
+  cpmSettings?: CpmSettings;
   onEnrich: (leadId: string, channelName: string, handle: string) => Promise<void>;
   onBulkEnrich: (selectedLeads: Lead[]) => Promise<void>;
   onQueueOutreach: (lead: Lead, customNote?: string) => void;
@@ -36,7 +42,6 @@ interface LeadsViewProps {
 
 export const LeadsView: React.FC<LeadsViewProps> = ({
   leads,
-  cpmSettings,
   onEnrich,
   onBulkEnrich,
   onQueueOutreach,
@@ -59,26 +64,6 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
   const [velocityFilter, setVelocityFilter] = useState('');
   const [emailStatusFilter, setEmailStatusFilter] = useState('');
   const [minVelocityFilter, setMinVelocityFilter] = useState(0);
-
-  const calculateCreatorRate = (dailyViews: number, regionTier: number) => {
-    if (!dailyViews || dailyViews <= 0) return 'Needs Video Stats';
-    let minRate = cpmSettings.tier1Min;
-    let maxRate = cpmSettings.tier1Max;
-
-    if (regionTier === 2) {
-      minRate = cpmSettings.tier2Min;
-      maxRate = cpmSettings.tier2Max;
-    } else if (regionTier === 3) {
-      minRate = cpmSettings.tier3Min;
-      maxRate = cpmSettings.tier3Max;
-    }
-
-    const estimatedVideoViews = Math.round(dailyViews * 0.7);
-    const lowEstimate = Math.round((estimatedVideoViews / 1000) * minRate);
-    const highEstimate = Math.round((estimatedVideoViews / 1000) * maxRate);
-
-    return `$${lowEstimate.toLocaleString()} – $${highEstimate.toLocaleString()}`;
-  };
 
   let filtered = leads.filter((lead) => {
     const q = searchTerm.toLowerCase();
@@ -217,7 +202,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="font-mono text-xs font-bold text-indigo-300">{net.agencyEmail}</span>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                      {net.channels.length} channels · {net.combinedDailyViews.toLocaleString()} views/day
+                      {net.channels.length} channels · {net.combinedDailyViews.toLocaleString()} Avg Daily Views (Lifetime)
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -242,25 +227,25 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
         </div>
       )}
 
-      {/* Actionable Untapped Channels Spotlight */}
+      {/* Actionable Clean Videos & Cross-Niche Arbitrage Spotlight */}
       {untappedTopLeads.length > 0 && (
         <div className="bg-gradient-to-r from-emerald-950/50 via-slate-900/70 to-slate-900/70 backdrop-blur-md rounded-2xl border border-emerald-500/30 p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
               <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
-                <Gem className="w-4 h-4 text-emerald-400" /> Actionable Untapped Opportunities (No Ads · Sponsor Eligible)
+                <Gem className="w-4 h-4 text-emerald-400" /> Clean Video Spotlight (Zero Text Signals Detected)
               </h3>
               <p className="text-xs text-slate-400">
-                High-traffic creators currently running zero sponsor links — invite to your vetted roster or enrich missing emails.
+                High-traffic videos with zero commercial text signals. {TEXT_ONLY_CLEAN_DISCLAIMER}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => onBulkQueueOutreach(untappedTopLeads, 'Untapped Evergreen Roster')}
+              onClick={() => onBulkQueueOutreach(untappedTopLeads, 'Clean Video Roster')}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Queue Top {untappedTopLeads.length} Untapped</span>
+              <span>Queue Top {untappedTopLeads.length} Clean Creators</span>
             </button>
           </div>
 
@@ -271,7 +256,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                   <div className="min-w-0">
                     <div className="font-bold text-white text-xs sm:text-sm truncate">{u.channelName}</div>
                     <div className="text-[11px] text-emerald-400 font-semibold">
-                      {u.dailyViews.toLocaleString()} views/day · {u.subscribers > 0 ? `${u.subscribers.toLocaleString()} subs` : 'No Ads'}
+                      {u.dailyViews.toLocaleString()} Avg Daily Views (Lifetime) · {u.subscribers > 0 ? `${u.subscribers.toLocaleString()} subs` : 'Clean Video'}
                     </div>
                   </div>
                   {u.email ? (
@@ -361,11 +346,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
               className="bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
             >
               <option value="score">Sort: Fit Score</option>
-              <option value="velocityRatio">Sort: Velocity Ratio (Rising)</option>
+              <option value="velocityRatio">Sort: Reach-to-Subs Ratio</option>
               <option value="evergreen">Sort: Evergreen Score</option>
-              <option value="velocity">Sort: Daily Velocity</option>
+              <option value="velocity">Sort: Avg Daily Views (Lifetime)</option>
               <option value="subscribers">Sort: Subscribers</option>
-              <option value="intent">Sort: Sponsor Signals</option>
+              <option value="intent">Sort: Commercial Signals</option>
               <option value="access">Sort: Email First</option>
             </select>
 
@@ -449,7 +434,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
           </div>
 
           <div>
-            <label className="text-[10px] text-slate-400 uppercase font-semibold mb-1 block">Velocity Health</label>
+            <label className="text-[10px] text-slate-400 uppercase font-semibold mb-1 block">Reach-to-Subs Tier</label>
             <select
               value={velocityFilter}
               onChange={(e) => setVelocityFilter(e.target.value)}
@@ -478,16 +463,16 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
           </div>
 
           <div>
-            <label className="text-[10px] text-slate-400 uppercase font-semibold mb-1 block">Min Velocity</label>
+            <label className="text-[10px] text-slate-400 uppercase font-semibold mb-1 block">Min Avg Daily Views</label>
             <select
               value={minVelocityFilter}
               onChange={(e) => setMinVelocityFilter(Number(e.target.value))}
               className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-white"
             >
               <option value={0}>Any Views</option>
-              <option value={1000}>1k+/day</option>
-              <option value={5000}>5k+/day</option>
-              <option value={25000}>25k+/day</option>
+              <option value={1000}>1k+ Avg/day</option>
+              <option value={5000}>5k+ Avg/day</option>
+              <option value={25000}>25k+ Avg/day</option>
             </select>
           </div>
         </div>
@@ -499,7 +484,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
             <div className="text-xl font-black text-white mt-1">{filtered.length}</div>
           </div>
           <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800/60">
-            <div className="text-[11px] text-slate-400 uppercase tracking-wider">Est. 30D Reach</div>
+            <div className="text-[11px] text-slate-400 uppercase tracking-wider">30d Lifetime Projection</div>
             <div className="text-xl font-black text-white mt-1">{((totalDaily * 30) / 1000000).toFixed(2)}M</div>
           </div>
           <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800/60">
@@ -587,20 +572,20 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                     </button>
                   </th>
                   <th className="py-3.5 px-4">Channel &amp; Linked Video</th>
-                  <th className="py-3.5 px-4">Velocity / Health Ratio</th>
-                  <th className="py-3.5 px-4">Monetization</th>
+                  <th className="py-3.5 px-4">Avg Daily Views (Lifetime)</th>
+                  <th className="py-3.5 px-4">Commercial Signal</th>
                   <th className="py-3.5 px-4">Contact Access</th>
                   <th className="py-3.5 px-4">Region</th>
                   <th className="py-3.5 px-4">Fit / Evergreen</th>
-                  <th className="py-3.5 px-4">Est. Rate</th>
+                  <th className="py-3.5 px-4">Audience Overlap</th>
                   <th className="py-3.5 px-4">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-sm">
                 {filtered.map((lead) => {
                   const isSelected = selectedIds.has(lead.id);
-                  const rateEst = calculateCreatorRate(lead.dailyViews, lead.regionTier);
                   const velInfo = calculateVelocityRatio(lead);
+                  const cross = detectCrossNicheArbitrage(lead.niche, lead.topVideoTitle || '');
                   const isAgency = Boolean(lead.email && agencyEmailsSet.has(lead.email.trim().toLowerCase()));
                   return (
                     <tr key={lead.id} className={`transition-all ${isSelected ? 'bg-blue-950/30' : 'hover:bg-slate-800/30'}`}>
@@ -613,7 +598,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                         <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
                           <span>{lead.channelName}</span>
                           {lead.isUntappedEvergreen && (
-                            <span title="Untapped Evergreen (No Ads)">
+                            <span title="Clean Video Within Monetized Channel (Text-only scan)">
                               <Gem className="w-3.5 h-3.5 text-emerald-400" />
                             </span>
                           )}
@@ -639,7 +624,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                       </td>
                       <td className="py-4 px-4">
                         <div className="font-semibold text-white">
-                          {lead.dailyViews > 0 ? `${lead.dailyViews.toLocaleString()}/day` : '—'}
+                          {lead.dailyViews > 0 ? `${lead.dailyViews.toLocaleString()} avg/day` : '—'}
                         </div>
                         <div className="text-xs text-slate-400">
                           {lead.subscribers > 0 ? `${lead.subscribers.toLocaleString()} subs` : 'Unknown Subs'}
@@ -650,10 +635,10 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                       </td>
                       <td className="py-4 px-4">
                         <div className={`font-medium text-xs ${lead.hasAdsOrMonetization ? 'text-slate-200' : 'text-emerald-300'}`}>
-                          {lead.commercialIntent}
+                          {lead.hasAdsOrMonetization ? 'Monetized Channel' : 'Clean Video (Text-Only)'}
                         </div>
                         <div className="text-xs text-slate-400">
-                          {lead.activeSponsors.length > 0 ? lead.activeSponsors.join(', ') : 'Eligible for Sponsor Roster'}
+                          {lead.activeSponsors.length > 0 ? lead.activeSponsors.join(', ') : 'No text signals detected'}
                         </div>
                       </td>
                       <td className="py-4 px-4">
@@ -694,9 +679,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                           <div className="text-[10px] text-emerald-400 mt-0.5">Evergreen: {lead.evergreenScore}</div>
                         )}
                       </td>
-                      <td className="py-4 px-4">
-                        <div className="font-bold text-white text-xs">{rateEst}</div>
-                        <div className="text-[11px] text-slate-400">Est. 60s Spot</div>
+                      <td className="py-4 px-4 max-w-[180px]">
+                        <div className="font-bold text-cyan-300 text-xs truncate">{cross.vertical}</div>
+                        <div className="text-[11px] text-slate-400 truncate" title={cross.audienceOverlapReason}>
+                          {cross.isCrossNiche ? 'Cross-niche AI overlap' : 'Direct AI-buyer intent'}
+                        </div>
                       </td>
                       <td className="py-4 px-4">
                         <div className="flex items-center gap-1.5">
@@ -731,8 +718,8 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((lead) => {
             const isSelected = selectedIds.has(lead.id);
-            const rateEst = calculateCreatorRate(lead.dailyViews, lead.regionTier);
             const velInfo = calculateVelocityRatio(lead);
+            const cross = detectCrossNicheArbitrage(lead.niche, lead.topVideoTitle || '');
             return (
               <div
                 key={lead.id}
@@ -771,14 +758,14 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
 
                   <div className="grid grid-cols-2 gap-3 my-4 p-3 rounded-xl bg-slate-950/50 border border-slate-800/80">
                     <div>
-                      <div className="text-[11px] text-slate-400 uppercase">Velocity</div>
+                      <div className="text-[11px] text-slate-400 uppercase">Avg Daily (Lifetime)</div>
                       <div className="text-sm font-bold text-white mt-0.5">
-                        {lead.dailyViews > 0 ? `${lead.dailyViews.toLocaleString()}/d` : '—'}
+                        {lead.dailyViews > 0 ? `${lead.dailyViews.toLocaleString()} avg/d` : '—'}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-400 uppercase">Est. Rate</div>
-                      <div className="text-sm font-bold text-white mt-0.5">{rateEst}</div>
+                      <div className="text-[11px] text-slate-400 uppercase">Vertical Overlap</div>
+                      <div className="text-sm font-bold text-cyan-300 mt-0.5 truncate">{cross.vertical}</div>
                     </div>
                   </div>
 

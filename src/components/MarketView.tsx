@@ -6,6 +6,9 @@ import {
   analyzePromoCodes,
   computeGeographicArbitrage,
   computeDualProductComparison,
+  computeBrandSanitizationAudit,
+  normalizeSignalType,
+  TEXT_ONLY_CLEAN_DISCLAIMER,
   ChannelOpportunityRow,
   OpportunitySegment,
 } from '../utils/intelligence';
@@ -24,7 +27,6 @@ import {
   Play,
   ChevronDown,
   ChevronUp,
-  DollarSign,
   Layers,
   Download,
   Info,
@@ -90,16 +92,24 @@ export const MarketView: React.FC<MarketViewProps> = ({
     [mentions, dateWindow, categoryFilter]
   );
 
-  const paidMentions = dateFilteredMentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
-  const untappedVideos = dateFilteredMentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
+  const paidMentions = dateFilteredMentions.filter(
+    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+  );
+  const untappedVideos = dateFilteredMentions.filter(
+    (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+  );
   const untappedViews = untappedVideos.reduce((acc, m) => acc + (m.viewCount || 0), 0);
   const totalSponsoredViews = paidMentions.reduce((acc, m) => acc + (m.viewCount || 0), 0);
+  const sanitizationAudit = useMemo(
+    () => computeBrandSanitizationAudit(dateFilteredMentions),
+    [dateFilteredMentions]
+  );
 
   const dualComparison = useMemo(
     () =>
       computeDualProductComparison(paidMentions, untappedVideos, leads, {
-        product1Label: 'Advertising Intelligence (Ad Spend)',
-        product2Label: 'Untapped Creator Intelligence (No Detected Ads)',
+        product1Label: 'Competitor Commercial Activity (Paid & Affiliate)',
+        product2Label: 'Clean Videos Within Monetized Channels',
       }),
     [paidMentions, untappedVideos, leads]
   );
@@ -122,7 +132,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
 
   const brandLeaderboard = useMemo(() => {
     const filteredForTable = adTypeFilter
-      ? dateFilteredMentions.filter((m) => m.type === adTypeFilter)
+      ? dateFilteredMentions.filter((m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === adTypeFilter)
       : dateFilteredMentions;
     const clusters = clusterMentionsByBrand(filteredForTable);
     if (sortBy === 'mentions') {
@@ -189,10 +199,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
         <div>
           <div className="flex items-center gap-2">
             <TrendingUp className="w-5 h-5 text-cyan-400" />
-            <h2 className="text-lg sm:text-xl font-bold text-white">Competitor Ad Spend, Formats &amp; CPM Arbitrage</h2>
+            <h2 className="text-lg sm:text-xl font-bold text-white">Competitor Commercial Activity, Formats &amp; CPM Benchmarks</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Visualize ad formats by view volume, expand brand placement clusters with timestamps, inspect promo spend tiers, and calculate geo CPM arbitrage.
+            Inspect monetization formats by snapshot view volume, expand sanitized brand clusters with timestamps, review promo activity tiers, and check geo CPM benchmarks.
           </p>
         </div>
 
@@ -235,27 +245,27 @@ export const MarketView: React.FC<MarketViewProps> = ({
       {mentions.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
-            <div className="text-xs text-slate-400 uppercase font-medium">Named Brands Sponsoring</div>
+            <div className="text-xs text-slate-400 uppercase font-medium">Named Brands Detected</div>
             <div className="text-2xl font-black text-white mt-1">{attributedBrandCount}</div>
             <div className="text-xs text-blue-400 mt-1">
-              {paidMentions.length} paid integrations
+              {paidMentions.length} commercial signals
               {unattributedCluster ? ` · ${unattributedCluster.mentionCount} unattributed` : ''}
             </div>
           </div>
 
           <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
-            <div className="text-xs text-slate-400 uppercase font-medium">Total Views Brands Spent On</div>
+            <div className="text-xs text-slate-400 uppercase font-medium">Commercial Activity Snapshot Views</div>
             <div className="text-2xl font-black text-white mt-1">{formatViews(totalSponsoredViews)}</div>
-            <div className="text-xs text-slate-400 mt-1">Competitive spend benchmark for B2B pitches</div>
+            <div className="text-xs text-slate-400 mt-1">Point-in-time YouTube API snapshot (paid + affiliate)</div>
           </div>
 
           <div className="bg-gradient-to-br from-emerald-950/60 to-slate-900/80 backdrop-blur-md rounded-xl border border-emerald-500/30 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="text-xs text-emerald-300 uppercase font-bold flex items-center gap-1.5">
-                <Gem className="w-3.5 h-3.5" /> Untapped Views (No Ads)
+                <Gem className="w-3.5 h-3.5" /> Clean Video Snapshot Views
               </div>
               <div className="text-2xl font-black text-white mt-1">{formatViews(untappedViews)}</div>
-              <div className="text-xs text-emerald-400/90 mt-1">{untappedVideos.length} unmonetized videos</div>
+              <div className="text-xs text-emerald-400/90 mt-1">{untappedVideos.length} clean videos · {TEXT_ONLY_CLEAN_DISCLAIMER}</div>
             </div>
             <div className="flex flex-row sm:flex-col gap-2 shrink-0">
               {untappedVideos.length > 0 && (
@@ -283,7 +293,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
         <div className="bg-slate-900/40 border border-slate-800 rounded-2xl p-12 text-center">
           <h3 className="text-lg font-bold text-white">No market signals in this timeframe/category</h3>
           <p className="text-sm text-slate-400 mt-1">
-            Run another 50–100 video batch above (or switch to All Dates) to populate competitor brand spend &amp; untapped views.
+            Run another 50–100 video batch above (or switch to All Dates) to populate competitor commercial activity &amp; clean video snapshots.
           </p>
         </div>
       ) : (
@@ -296,7 +306,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                   <Layers className="w-4 h-4 text-emerald-400" /> Creator Advertising Opportunity Map
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Channel-level comparison matching Advertising Intelligence (visible brand spend) against Untapped Creator Intelligence (no detected commercial placements).
+                  Channel-level comparison matching Competitor Commercial Activity (paid + affiliate signals) against Clean Videos Within Monetized Channels ({TEXT_ONLY_CLEAN_DISCLAIMER}).
                 </p>
               </div>
 
@@ -339,8 +349,8 @@ export const MarketView: React.FC<MarketViewProps> = ({
                 <thead>
                   <tr className="border-b border-slate-800 bg-slate-950/50 text-xs font-semibold text-slate-400">
                     <th className="py-3 px-5">Metric</th>
-                    <th className="py-3 px-5 text-right text-blue-300">Product 1 · Advertising Intelligence</th>
-                    <th className="py-3 px-5 text-right text-emerald-300">Product 2 · Untapped Creators</th>
+                    <th className="py-3 px-5 text-right text-blue-300">Product 1 · Commercial Activity</th>
+                    <th className="py-3 px-5 text-right text-emerald-300">Product 2 · Clean Videos</th>
                     <th className="py-3 px-5">Discovery Signal</th>
                   </tr>
                 </thead>
@@ -564,16 +574,16 @@ export const MarketView: React.FC<MarketViewProps> = ({
             </div>
           </div>
 
-          {/* Ad Format Breakdown Chart by View Volume */}
+          {/* Signal Breakdown Chart by Snapshot Views (Single Metric) */}
           {formatBreakdown.length > 0 && (
             <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-emerald-400" /> Ad Format Distribution by View Volume
+                    <BarChart3 className="w-4 h-4 text-emerald-400" /> Signal Breakdown by Snapshot Views (Mutually Exclusive)
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Ranked by total views captured (click any format bar to filter the brand leaderboard below).
+                    Bar = % of {formatViews(totalSponsoredViews)} commercial snapshot views (one primary signal per video: sponsored_video &gt; ad_read &gt; affiliate). Click to filter.
                   </p>
                 </div>
                 {adTypeFilter && (
@@ -601,16 +611,16 @@ export const MarketView: React.FC<MarketViewProps> = ({
                           : 'bg-slate-950/50 border-slate-800/80 hover:border-slate-700'
                       }`}
                     >
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex items-center justify-between text-xs gap-2">
                         <span className="font-bold text-white flex items-center gap-2">
                           <span>{item.label}</span>
                           <span className="text-slate-400 font-normal">({item.count} videos)</span>
                         </span>
                         <span className="font-bold text-slate-200">
-                          {formatViews(item.totalViews)} views ({item.sharePct}%)
+                          {formatViews(item.totalViews)} snapshot views ({item.sharePct}%)
                         </span>
                       </div>
-                      <div className="h-2.5 w-full bg-slate-900 rounded-full overflow-hidden">
+                      <div className="h-2.5 w-full bg-[#16203A] border border-[#334155] rounded-full overflow-hidden">
                         <div
                           className={`h-full rounded-full ${item.colorClass}`}
                           style={{ width: `${Math.max(4, item.sharePct)}%` }}
@@ -623,6 +633,21 @@ export const MarketView: React.FC<MarketViewProps> = ({
             </div>
           )}
 
+          {/* Brand Sanitization Precision Banner */}
+          <div className="rounded-xl bg-slate-950/70 border border-slate-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-slate-200">
+              <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>
+                <strong className="text-white">Brand Extraction Audit:</strong> {sanitizationAudit.summaryLine}
+              </span>
+            </div>
+            {sanitizationAudit.requiresManualReviewWarning && (
+              <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-semibold shrink-0">
+                Data requires manual verification before outreach.
+              </span>
+            )}
+          </div>
+
           {/* Expandable Brand Clustering Leaderboard */}
           <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 overflow-hidden shadow-sm">
             <div className="p-5 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -631,7 +656,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                   <BarChart3 className="w-4 h-4 text-blue-400" /> Brand Leaderboard &amp; Placement Clusters
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Click any brand row to expand its exact sponsored videos with clickable YouTube timestamp links.
+                  Sanitized external brands (self-promotions &amp; parsing artifacts excluded). Click any row for timestamped video evidence.
                 </p>
               </div>
 
@@ -643,12 +668,10 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     onChange={(e) => setAdTypeFilter(e.target.value)}
                     className="bg-transparent text-xs text-white focus:outline-none"
                   >
-                    <option value="" className="bg-slate-900">All Ad Types</option>
+                    <option value="" className="bg-slate-900">All Signal Types</option>
                     <option value="sponsored_video" className="bg-slate-900">Sponsored Video</option>
                     <option value="ad_read" className="bg-slate-900">Ad Read</option>
                     <option value="affiliate" className="bg-slate-900">Affiliate Link</option>
-                    <option value="product_placement" className="bg-slate-900">Product Placement</option>
-                    <option value="co_branding" className="bg-slate-900">Co-Branding</option>
                   </select>
                 </div>
 
@@ -679,7 +702,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     <tr className="border-b border-slate-800 bg-slate-950/50 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                       <th className="py-3.5 px-4">Brand / Cluster</th>
                       <th className="py-3.5 px-4">Mentions</th>
-                      <th className="py-3.5 px-4">Total Sponsored Views</th>
+                      <th className="py-3.5 px-4">Snapshot Views</th>
                       <th className="py-3.5 px-4">Avg Views</th>
                       <th className="py-3.5 px-4">Ad Types</th>
                       <th className="py-3.5 px-4">Codes</th>
@@ -817,12 +840,12 @@ export const MarketView: React.FC<MarketViewProps> = ({
             )}
           </div>
 
-          {/* Promo Code Spend Intelligence + Geographic Arbitrage Calculator */}
+          {/* Promo Code Activity Intelligence + Geographic Arbitrage Calculator */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Promo Code Spend Intelligence */}
+            {/* Promo Code Activity Intelligence */}
             <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <Tag className="w-4 h-4 text-blue-400" /> Promo Code Spend Intelligence ({promoIntelligence.length})
+                <Tag className="w-4 h-4 text-blue-400" /> Promo Code Activity Intelligence ({promoIntelligence.length})
               </h3>
               {promoIntelligence.length === 0 ? (
                 <div className="text-xs text-slate-400">
@@ -839,9 +862,9 @@ export const MarketView: React.FC<MarketViewProps> = ({
                         <div className="font-bold text-white text-sm">{intel.brand}</div>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            intel.spendTier === 'Aggressive Spend'
+                            intel.spendTier === 'High-Frequency Activity'
                               ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                              : intel.spendTier === 'Multi-Creator'
+                              : intel.spendTier === 'Multi-Creator Activity'
                               ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                               : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
                           }`}
@@ -878,14 +901,14 @@ export const MarketView: React.FC<MarketViewProps> = ({
               )}
             </div>
 
-            {/* Geographic CPM Arbitrage Calculator */}
+            {/* Geographic CPM Reference Benchmarks */}
             <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-emerald-400" /> Geographic CPM Arbitrage Calculator
+                  <Globe className="w-4 h-4 text-emerald-400" /> Geographic CPM Reference Benchmarks
                 </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  {arbitrageMultiplier}x Cost Arbitrage
+                  {arbitrageMultiplier}x Tier 1 vs Tier 2 CPM
                 </span>
               </div>
 
@@ -898,16 +921,15 @@ export const MarketView: React.FC<MarketViewProps> = ({
                     <div>
                       <div className="font-bold text-white text-xs sm:text-sm">{tier.name}</div>
                       <div className="text-[11px] text-slate-400">
-                        {tier.channels} channels · {tier.dailyViews.toLocaleString()} daily views
+                        {tier.channels} channels · {tier.dailyViews.toLocaleString()} Avg Daily Views (Lifetime)
                       </div>
                     </div>
                     <div className="text-left sm:text-right">
                       <div className="text-xs font-bold text-cyan-300">
-                        ${tier.minCpm}–${tier.maxCpm} CPM
+                        ${tier.minCpm}–${tier.maxCpm} Benchmark CPM
                       </div>
-                      <div className="text-xs text-emerald-400 font-semibold flex items-center sm:justify-end gap-1">
-                        <DollarSign className="w-3 h-3" />
-                        {tier.dailyMinSpend.toLocaleString()}–${tier.dailyMaxSpend.toLocaleString()}/day value
+                      <div className="text-[11px] text-slate-400">
+                        Reference index only (not advertiser spend)
                       </div>
                     </div>
                   </div>

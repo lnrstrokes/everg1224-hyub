@@ -59,7 +59,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="font-bold text-slate-100 tracking-tight text-sm sm:text-lg truncate">Evergreen Intel Engine</span>
               </div>
               <div className="text-xs text-slate-400 hidden sm:block truncate">
-                Discover audiences · Track brand spend · Find overlooked creators
+                Discover audiences · Track commercial activity · Find clean video slots
               </div>
             </div>
           </div>

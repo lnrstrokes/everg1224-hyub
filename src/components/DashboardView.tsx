@@ -1,7 +1,11 @@
 import React, { useMemo } from 'react';
 import { Lead, Mention, CpmSettings, Quotas } from '../types';
 import { preloadedNichePacks } from '../data/mockData';
-import { computeDualProductComparison } from '../utils/intelligence';
+import {
+  computeDualProductComparison,
+  normalizeSignalType,
+  TEXT_ONLY_CLEAN_DISCLAIMER,
+} from '../utils/intelligence';
 import {
   TrendingUp,
   Users,
@@ -46,8 +50,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const emailPct = leads.length ? Math.round((emailFoundCount / leads.length) * 100) : 0;
 
   const dualComparison = useMemo(() => {
-    const adSpend = mentions.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
-    const untapped = mentions.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
+    const adSpend = mentions.filter(
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+    );
+    const untapped = mentions.filter(
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+    );
     return computeDualProductComparison(adSpend, untapped, leads);
   }, [mentions, leads]);
 
@@ -57,13 +65,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-blue-950/60 via-slate-900 to-slate-900 border border-slate-800 p-6 sm:p-8">
         <div className="relative z-10 max-w-4xl">
           <div className="text-xs font-medium text-blue-300 mb-2">
-            Evergreen Intel Engine · Dual-Lens Creator Intelligence
+            Intel Engine v3 · Cross-Niche YouTube Competitive Intelligence
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight text-balance">
-            Discover Where Audiences Are Watching. Identify Where Brands Are Advertising. Find Creators Worth Approaching.
+            Find High-Traffic Clean Videos Across AI-Adjacent Verticals Before Competitors Saturate Them.
           </h1>
           <p className="mt-2.5 text-sm sm:text-base text-slate-300 max-w-3xl leading-relaxed">
-            Combine commercial placement intelligence with wider creator discovery to pinpoint established reach, emerging hybrid creators, and channels with no detected commercial placements.
+            AI brands can acquire attention in unsaturated verticals (Real Estate, Finance, Education, Productivity, Design) at lower CPM than saturated AI-niche videos—using mutually exclusive signal auditing.
           </p>
         </div>
       </div>
@@ -76,13 +84,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-xs font-semibold text-blue-400">Product 01 · Advertising Intelligence</div>
-                  <h2 className="text-lg font-bold text-white mt-0.5">Established Reach &amp; Brand Placements</h2>
+                  <div className="text-xs font-semibold text-blue-400">Product 01 · Competitor Commercial Activity</div>
+                  <h2 className="text-lg font-bold text-white mt-0.5">Established Reach &amp; Commercial Signals</h2>
                 </div>
                 <BarChart3 className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
               </div>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Understand publicly visible brand placements, active sponsor categories, promo codes, and high-exposure channels already running commercial integrations.
+                Separate mutually exclusive signals (sponsored_video &gt; ad_read &gt; affiliate), audit sanitized brand detections, and measure monetization effort without financial budget claims.
               </p>
             </div>
 
@@ -95,7 +103,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-400">Captured Views</div>
+                  <div className="text-[11px] text-slate-400">Snapshot Views</div>
                   <div className="text-base sm:text-lg font-bold text-white font-mono tabular-nums mt-0.5">
                     {formatCompactViews(dualComparison.product1.totalViews)}
                   </div>
@@ -114,25 +122,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onClick={onOpenSponsoredMentions}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold border border-slate-700 transition-colors"
                 >
-                  <span>Inspect Brand Placements</span>
+                  <span>Inspect Commercial Signals</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
           </div>
 
-          {/* Product 2: Untapped Creator Intelligence */}
+          {/* Product 2: Clean Videos & Cross-Niche Arbitrage */}
           <div className="bg-slate-900/70 rounded-xl border border-slate-800 p-5 sm:p-6 flex flex-col justify-between space-y-5">
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="text-xs font-semibold text-emerald-400">Product 02 · Untapped Creator Intelligence</div>
-                  <h2 className="text-lg font-bold text-white mt-0.5">Wider Discovery &amp; Overlooked Creators</h2>
+                  <div className="text-xs font-semibold text-emerald-400">Product 02 · Clean Videos Within Monetized Channels</div>
+                  <h2 className="text-lg font-bold text-white mt-0.5">Cross-Niche Discovery &amp; Clean Slots</h2>
                 </div>
                 <Compass className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
               </div>
               <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Surface wider creator pools attracting high-intent audiences without detected sponsor links—often missed by conventional top-influencer lists.
+                Surface high-traffic clean videos with audience overlap for AI buyers. {TEXT_ONLY_CLEAN_DISCLAIMER}
               </p>
             </div>
 
@@ -192,18 +200,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
           <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
-            <span>Session Est. Monthly Reach</span>
+            <span>30d Lifetime View Projection</span>
             <Users className="w-4 h-4 text-blue-400" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums mt-2">{monthlyReachM}M</div>
           <div className="flex items-center gap-1 text-xs text-emerald-400 mt-1 font-medium tabular-nums">
-            <ArrowUpRight className="w-3.5 h-3.5" /> {leads.length} verified channels loaded
+            <ArrowUpRight className="w-3.5 h-3.5" /> {leads.length} ch (30 × Avg Daily Views Lifetime)
           </div>
         </div>
 
         <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
           <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
-            <span>Verified Video Links</span>
+            <span>Audited Videos</span>
             <Tag className="w-4 h-4 text-indigo-400" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums mt-2">{mentions.length}</div>
@@ -223,13 +231,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
         <div className="bg-slate-900/60 backdrop-blur-md rounded-xl border border-slate-800 p-5">
           <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
-            <span>Tier 1 CPM Benchmark</span>
+            <span>Tier 1 CPM Reference</span>
             <TrendingUp className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-2xl sm:text-3xl font-black text-white font-mono tabular-nums mt-2">
             ${cpmSettings.tier1Min.toFixed(0)}–${cpmSettings.tier1Max.toFixed(0)}
           </div>
-          <div className="text-xs text-slate-400 mt-1 tabular-nums">Tier 2: ${cpmSettings.tier2Min}–${cpmSettings.tier2Max}</div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">Benchmark only · Tier 2: ${cpmSettings.tier2Min}–${cpmSettings.tier2Max}</div>
         </div>
       </div>
 
@@ -239,7 +247,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div>
             <h2 className="text-lg font-bold text-white">Preloaded Niche Discovery Packs</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Click any keyword below to launch a fresh live YouTube API search and map both commercial spend and untapped creators.
+              Click any keyword below to launch a live YouTube API snapshot and map both competitor commercial activity and clean video slots.
             </p>
           </div>
         </div>
@@ -288,9 +296,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800">
             <span className="text-xs font-semibold text-indigo-400">02. Map Opportunities</span>
-            <div className="font-bold text-white text-sm mt-1">Compare Ad Spend vs. Untapped</div>
+            <div className="font-bold text-white text-sm mt-1">Commercial Activity vs. Clean Slots</div>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Match creators across commercial placements and no-ads sets to spot hybrid overlaps and overlooked emerging channels.
+              Match channels across commercial placements and clean videos to spot hybrid overlaps and open review inventory.
             </p>
           </div>
 
@@ -298,7 +306,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-xs font-semibold text-cyan-400">03. Approach Creators &amp; Brands</span>
             <div className="font-bold text-white text-sm mt-1">Outreach &amp; Comment Drafts</div>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Queue overlapping or untapped channels for sponsor roster invites, or pitch competing brands with factual view benchmarks.
+              Queue overlapping or clean-video creators for sponsor roster invites, or pitch competing brands with factual snapshot view benchmarks.
             </p>
           </div>
 
@@ -306,7 +314,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-xs font-semibold text-emerald-400">04. Compare &amp; Publish</span>
             <div className="font-bold text-white text-sm mt-1">Dual Reports &amp; Editorial</div>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Save separate Ad Spend and Untapped reports, compare them side-by-side at the channel level, and export CSV/PDF briefings.
+              Save separate Commercial Activity and Clean Video reports, compare them side-by-side at the channel level, and export QA-hardened CSV/PDF briefings.
             </p>
           </div>
         </div>

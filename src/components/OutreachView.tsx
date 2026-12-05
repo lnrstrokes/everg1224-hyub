@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Lead, Mention, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
 import { apiFetchJson } from '../utils/apiFetch';
+import { normalizeSignalType, TEXT_ONLY_CLEAN_DISCLAIMER } from '../utils/intelligence';
 import {
   Send,
   Copy,
@@ -86,8 +87,12 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
       return matchDate && matchCat;
     });
 
-    const untappedVideos = scopedByDateCat.filter((m) => !m.hasAdsOrMonetization || m.type === 'unsponsored');
-    const sponsoredVideos = scopedByDateCat.filter((m) => m.hasAdsOrMonetization && m.type !== 'unsponsored');
+    const untappedVideos = scopedByDateCat.filter(
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) === 'unsponsored'
+    );
+    const sponsoredVideos = scopedByDateCat.filter(
+      (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization) !== 'unsponsored'
+    );
 
     const targetList = inventoryScope === 'untapped' ? untappedVideos : scopedByDateCat;
     const totalTargetViews = targetList.reduce((sum, m) => sum + (m.viewCount || 0), 0);
@@ -97,9 +102,9 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
     const competitorMap = new Map<string, { brand: string; views: number; mentions: number }>();
     for (const m of sponsoredVideos) {
       const b =
-        m.brand && !m.brand.includes('Needs YOUTUBE_API_KEY') && m.brand !== 'None (No Ads)'
+        m.brand && !m.brand.includes('Needs YOUTUBE_API_KEY') && !m.brand.startsWith('None')
           ? m.brand
-          : 'Affiliate / Sponsor Link';
+          : 'Unattributed Commercial Signal';
       const cur = competitorMap.get(b) || { brand: b, views: 0, mentions: 0 };
       cur.views += m.viewCount || 0;
       cur.mentions += 1;
@@ -225,7 +230,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             <h2 className="text-lg sm:text-xl font-bold text-white">Dual-Sided Outreach Hub (Creators &amp; Brands)</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Invite no-ads creators into your sponsor roster via comment/email, OR pitch aggregated untapped views &amp; competitor spend to brands.
+            Invite clean-video creators into your sponsor roster via comment/email, OR pitch aggregated clean-video views &amp; competitor commercial activity to brands.
           </p>
         </div>
 
@@ -326,11 +331,11 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
                             </span>
                           )}
                           <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                            Est. Rate: <strong className="text-white">{item.suggestedRate}</strong>
+                            Benchmark Tier: <strong className="text-white">{item.suggestedRate}</strong>
                           </span>
                           {item.dailyViews > 0 && (
                             <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                              Velocity: <strong className="text-emerald-400">{item.dailyViews.toLocaleString()}/day</strong>
+                              Avg Daily Views (Lifetime): <strong className="text-emerald-400">{item.dailyViews.toLocaleString()}</strong>
                             </span>
                           )}
                         </div>
@@ -490,7 +495,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
                   onChange={(e) => setInventoryScope(e.target.value as any)}
                   className="w-full bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="untapped">Untapped High-Traffic (No Ads)</option>
+                  <option value="untapped">Clean Videos (Text-Only Scan)</option>
                   <option value="all">All Matching Creators</option>
                 </select>
               </div>
@@ -499,7 +504,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             {/* Quick pick competitor brands as pitch targets */}
             {brandAnalytics.topCompetitors.length > 0 && (
               <div className="flex items-center gap-2 flex-wrap pt-1">
-                <span className="text-[11px] font-semibold text-slate-400 uppercase">Active Sponsors Detected:</span>
+                <span className="text-[11px] font-semibold text-slate-400 uppercase">Active Brands Detected:</span>
                 {brandAnalytics.topCompetitors.map((comp) => (
                   <button
                     key={comp.brand}
@@ -514,11 +519,11 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             )}
           </div>
 
-          {/* Aggregated Untapped Views + Competitor Benchmark Cards */}
+          {/* Aggregated Clean Video Snapshot Views + Commercial Benchmark Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="bg-gradient-to-br from-emerald-950/60 to-slate-900/80 border border-emerald-500/30 rounded-xl p-5">
               <div className="text-xs font-bold text-emerald-300 uppercase flex items-center gap-1.5">
-                <Gem className="w-3.5 h-3.5" /> Aggregated Untapped Reach
+                <Gem className="w-3.5 h-3.5" /> Clean Video Snapshot Views
               </div>
               <div className="text-2xl sm:text-3xl font-black text-white mt-1.5">
                 {formatViews(brandAnalytics.totalTargetViews)} views
@@ -529,22 +534,22 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             </div>
 
             <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5">
-              <div className="text-xs font-medium text-slate-400 uppercase">Est. Ongoing Monthly Volume</div>
+              <div className="text-xs font-medium text-slate-400 uppercase">30d Lifetime Projection</div>
               <div className="text-2xl sm:text-3xl font-black text-white mt-1.5">
-                {formatViews(brandAnalytics.estMonthlyViews)}/mo
+                {formatViews(brandAnalytics.estMonthlyViews)}
               </div>
-              <div className="text-xs text-slate-400 mt-1">Zero competing sponsor links on Untapped set</div>
+              <div className="text-xs text-slate-400 mt-1">{TEXT_ONLY_CLEAN_DISCLAIMER}</div>
             </div>
 
             <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5">
               <div className="text-xs font-medium text-slate-400 uppercase flex items-center gap-1.5">
-                <TrendingUp className="w-3.5 h-3.5 text-blue-400" /> Competitor Ad Spend Views
+                <TrendingUp className="w-3.5 h-3.5 text-blue-400" /> Commercial Activity Views
               </div>
               <div className="text-2xl sm:text-3xl font-black text-white mt-1.5">
                 {formatViews(brandAnalytics.totalCompetitorViews)} views
               </div>
               <div className="text-xs text-blue-400 mt-1">
-                Across {brandAnalytics.topCompetitors.length} brands ({brandAnalytics.sponsoredCount} paid videos)
+                Across {brandAnalytics.topCompetitors.length} brands ({brandAnalytics.sponsoredCount} commercial videos)
               </div>
             </div>
           </div>
@@ -555,7 +560,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-white">B2B Brand Sponsorship Pitch</h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Pairs competitor ad-spend FOMO with exact aggregated unmonetized views you can package for this brand.
+                  Pairs competitor commercial activity benchmarks (paid + affiliate snapshots) with aggregated clean-video views you can package for this brand.
                 </p>
               </div>
 
