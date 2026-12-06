@@ -11,6 +11,7 @@ import {
   MessageSquarePlus,
   ExternalLink,
   Check,
+  CheckCircle,
   Sparkles,
   Loader2,
   Building2,
@@ -36,6 +37,7 @@ interface OutreachViewProps {
   onCopyPitch: (item: OutreachItem) => void;
   onCopyCommentDraft: (draft: string, channelName: string) => void;
   onUpdateQueueComment: (index: number, draft: string) => void;
+  onMarkCommented: (index: number) => void;
   onExportBrandPackageCsv: (brandName: string, targetVideos: Mention[]) => void;
   onNotify: (msg: string, type?: 'good' | 'bad' | 'info') => void;
 }
@@ -49,6 +51,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
   onCopyPitch,
   onCopyCommentDraft,
   onUpdateQueueComment,
+  onMarkCommented,
   onExportBrandPackageCsv,
   onNotify,
 }) => {
@@ -411,6 +414,15 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
                           >
                             {copiedCommentIdx === idx ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                             <span>{copiedCommentIdx === idx ? 'Copied!' : 'Copy Comment Draft'}</span>
+                          </button>
+
+                          <button
+                            onClick={() => onMarkCommented(idx)}
+                            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition-all"
+                            title="Mark this lead as commented and move it out of the queue"
+                          >
+                            <CheckCircle className="w-3.5 h-3.5" />
+                            <span>Mark as Commented</span>
                           </button>
 
                           {item.topVideoUrl && (

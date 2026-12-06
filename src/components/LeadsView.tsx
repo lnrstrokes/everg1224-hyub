@@ -823,6 +823,11 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
                         <div className="font-bold text-white text-base flex items-center gap-1.5 truncate">
                           <span className="truncate">{lead.channelName}</span>
                           {lead.isUntappedEvergreen && <Gem className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                          {lead.commented && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 shrink-0">
+                              Commented
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-400 truncate">{lead.handle} · {lead.niche}</div>
                       </div>
