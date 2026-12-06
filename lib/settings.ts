@@ -130,11 +130,11 @@ function kvConfig(): { url: string; token: string } | null {
 /** Last transport-level failure talking to the KV store. Never holds a token. */
 let lastKvError = '';
 
-async function kvGet(): Promise<string | null> {
+async function kvGet(key: string = KV_KEY): Promise<string | null> {
   const cfg = kvConfig();
   if (!cfg) return null;
   try {
-    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(KV_KEY)}`, {
+    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
       headers: { Authorization: `Bearer ${cfg.token}` },
     });
     if (!res.ok) {
@@ -149,11 +149,11 @@ async function kvGet(): Promise<string | null> {
   }
 }
 
-async function kvSet(value: string): Promise<boolean> {
+async function kvSet(value: string, key: string = KV_KEY): Promise<boolean> {
   const cfg = kvConfig();
   if (!cfg) return false;
   try {
-    const res = await fetch(`${cfg.url}/set/${encodeURIComponent(KV_KEY)}`, {
+    const res = await fetch(`${cfg.url}/set/${encodeURIComponent(key)}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'text/plain' },
       body: value,
@@ -173,10 +173,10 @@ async function kvSet(value: string): Promise<boolean> {
   }
 }
 
-function fileGet(): string | null {
+function fileGet(file: string = LOCAL_FILE): string | null {
   try {
-    if (!fs.existsSync(LOCAL_FILE)) return null;
-    const raw = fs.readFileSync(LOCAL_FILE, 'utf8');
+    if (!fs.existsSync(file)) return null;
+    const raw = fs.readFileSync(file, 'utf8');
     const parsed = JSON.parse(raw);
     return typeof parsed?.blob === 'string' ? parsed.blob : null;
   } catch {
@@ -184,13 +184,75 @@ function fileGet(): string | null {
   }
 }
 
-function fileSet(value: string): boolean {
+function fileSet(value: string, file: string = LOCAL_FILE): boolean {
   try {
-    fs.mkdirSync(path.dirname(LOCAL_FILE), { recursive: true });
-    fs.writeFileSync(LOCAL_FILE, JSON.stringify({ blob: value }), { mode: 0o600 });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ blob: value }), { mode: 0o600 });
     return true;
   } catch {
     return false;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Admin credential persistence                                              */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The Admin password, as a scrypt hash. It used to live only in the process
+ * memory of a single lambda instance, so every new instance believed no password
+ * had ever been set and asked for first-time setup again. The record is a
+ * one-way scrypt hash plus salt — never the password — so it can be stored
+ * unencrypted at rest the way /etc/shadow holds password hashes.
+ */
+export interface StoredAdminCredentialRecord {
+  salt: string;
+  hash: string;
+  kind: 'claimed' | 'override';
+  updatedAt: string;
+}
+
+const ADMIN_CREDENTIAL_KV_KEY = 'evergreen:admin-credential:v1';
+const ADMIN_CREDENTIAL_LOCAL_FILE = path.join(process.cwd(), '.data', 'admin-credential.json');
+
+export async function loadAdminCredential(): Promise<StoredAdminCredentialRecord | null> {
+  const raw = (await kvGet(ADMIN_CREDENTIAL_KV_KEY)) ?? fileGet(ADMIN_CREDENTIAL_LOCAL_FILE);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.salt !== 'string' || !parsed.salt) return null;
+    if (typeof parsed?.hash !== 'string' || !parsed.hash) return null;
+    if (parsed.kind !== 'claimed' && parsed.kind !== 'override') return null;
+    return {
+      salt: parsed.salt,
+      hash: parsed.hash,
+      kind: parsed.kind,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAdminCredential(
+  record: Pick<StoredAdminCredentialRecord, 'salt' | 'hash' | 'kind'>
+): Promise<boolean> {
+  const payload = JSON.stringify({ ...record, updatedAt: new Date().toISOString() });
+  if (kvConfig()) return kvSet(payload, ADMIN_CREDENTIAL_KV_KEY);
+  return fileSet(payload, ADMIN_CREDENTIAL_LOCAL_FILE);
+}
+
+export async function clearAdminCredential(): Promise<void> {
+  // An empty KV value makes the record unreadable (loadAdminCredential
+  // rejects it), which is what "back to first-run setup" means.
+  if (kvConfig()) {
+    await kvSet('', ADMIN_CREDENTIAL_KV_KEY);
+    return;
+  }
+  try {
+    fs.rmSync(ADMIN_CREDENTIAL_LOCAL_FILE, { force: true });
+  } catch {
+    /* nothing to clear */
   }
 }
 

@@ -4,10 +4,13 @@ import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import {
   HARD_MAX_DAILY_EMAILS,
+  clearAdminCredential,
   isMaskedValue,
+  loadAdminCredential,
   maskedSettings,
   parseKeyLines,
   resolveSettings,
+  saveAdminCredential,
   saveSettings,
   storageDiagnostics,
 } from '../lib/settings.js';
@@ -71,6 +74,36 @@ interface StoredAdminCredential {
 }
 
 let storedAdminCredential: StoredAdminCredential | null = null;
+
+/** True once the persisted Admin credential has been read for this instance. */
+let adminCredentialRestored = false;
+let adminCredentialRestorePromise: Promise<void> | null = null;
+
+/**
+ * Loads the persisted Admin password hash on the first auth-related request.
+ *
+ * The credential used to live only in this process's memory, so every new lambda
+ * instance believed no password had ever been set and asked for first-run setup
+ * again. Storage failures fall through to the instance's own credential so a
+ * flush outage never locks the user out.
+ */
+function ensureAdminCredentialRestored(): Promise<void> {
+  if (adminCredentialRestored) return Promise.resolve();
+  if (!adminCredentialRestorePromise) {
+    adminCredentialRestorePromise = (async () => {
+      try {
+        const record = await loadAdminCredential();
+        if (record && !storedAdminCredential) {
+          storedAdminCredential = { salt: record.salt, hash: record.hash, kind: record.kind };
+        }
+      } catch {
+        // Keep whatever this instance already has.
+      }
+      adminCredentialRestored = true;
+    })();
+  }
+  return adminCredentialRestorePromise;
+}
 
 function getClientIp(req: Request): string {
   const fwd = readHeaderString(req, 'x-forwarded-for');
@@ -196,7 +229,8 @@ function verifyAdminBearerToken(req: Request): { valid: boolean; nonce?: string 
   return { valid: true, nonce };
 }
 
-function requireAdminAuth(req: Request, res: Response, next: NextFunction): void {
+async function requireAdminAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  await ensureAdminCredentialRestored();
   const { valid } = verifyAdminBearerToken(req);
   if (!valid) {
     res.status(401).json({
@@ -231,21 +265,29 @@ function readHeaderString(req: Request, name: string): string {
   return '';
 }
 
-function resolveKeys(req: Request): ResolvedKeys {
+async function resolveKeys(req: Request): Promise<ResolvedKeys> {
   const hdrYt = readHeaderString(req, 'x-youtube-key');
   const hdrPartner = readHeaderString(req, 'x-youtube-partner-key');
   const hdrGemini = readHeaderString(req, 'x-gemini-key');
   const hdrTavily = readHeaderString(req, 'x-tavily-key');
   const preferPartner = readHeaderString(req, 'x-prefer-partner-yt') === 'true';
 
-  const envYt = (process.env.YOUTUBE_API_KEY || '').trim();
+  // Keys saved in Settings (env vars already win over stored values inside
+  // resolveSettings). The browser stopped sending key headers when keys moved
+  // server-side, so reading headers and env only made every YouTube and AI route
+  // answer "no keys configured" even though Settings tested green.
+  const saved = await resolveSettings();
+  const savedYoutubeLines = parseKeyLines(saved.youtubeApiKey) || [];
+  const savedGeminiLines = saved.geminiApiKeys || [];
+  const savedYoutube = savedYoutubeLines.length ? savedYoutubeLines[0].trim() : '';
+  const savedGemini = savedGeminiLines.length ? savedGeminiLines[0].trim() : '';
+
   const envPartner = (process.env.YOUTUBE_PARTNER_API_KEY || '').trim();
-  const envGemini = (process.env.GEMINI_API_KEY || '').trim();
   const envTavily = (process.env.TAVILY_API_KEY || '').trim();
 
-  const youtubePrimary = hdrYt || envYt;
+  const youtubePrimary = hdrYt || savedYoutube;
   const youtubePartner = hdrPartner || envPartner;
-  const geminiKey = hdrGemini || envGemini;
+  const geminiKey = hdrGemini || savedGemini;
   const tavilyKey = hdrTavily || envTavily;
 
   const candidates: Array<{ label: string; key: string }> = [];
@@ -268,9 +310,9 @@ function resolveKeys(req: Request): ResolvedKeys {
     geminiKey,
     tavilyKey,
     sources: {
-      youtube: hdrYt ? 'Custom UI Key' : envYt ? 'Server Env' : 'Not Set',
+      youtube: hdrYt ? 'Custom UI Key' : savedYoutube ? 'Settings or Env' : 'Not Set',
       youtubePartner: hdrPartner ? 'Partner UI Key' : envPartner ? 'Server Env' : 'Not Set',
-      gemini: hdrGemini ? 'Custom UI Key' : envGemini ? 'Server Env' : 'Not Set',
+      gemini: hdrGemini ? 'Custom UI Key' : savedGemini ? 'Settings or Env' : 'Not Set',
       tavily: hdrTavily ? 'Custom UI Key' : envTavily ? 'Server Env' : 'Optional',
     },
   };
@@ -1194,7 +1236,8 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Admin Lock & Auth Routes
-app.get('/api/auth/status', (req, res) => {
+app.get('/api/auth/status', async (req, res) => {
+  await ensureAdminCredentialRestored();
   const cfg = getEffectiveAuthConfig();
   const { valid } = verifyAdminBearerToken(req);
   res.json({
@@ -1206,7 +1249,8 @@ app.get('/api/auth/status', (req, res) => {
   });
 });
 
-app.post('/api/auth/setup', (req, res) => {
+app.post('/api/auth/setup', async (req, res) => {
+  await ensureAdminCredentialRestored();
   const envPw = (process.env.ADMIN_PASSWORD || '').trim();
   if (envPw || storedAdminCredential) {
     return res.status(403).json({
@@ -1225,6 +1269,7 @@ app.post('/api/auth/setup', (req, res) => {
 
   const hashed = hashPasswordScrypt(password);
   storedAdminCredential = { ...hashed, kind: 'claimed' };
+  await saveAdminCredential({ ...hashed, kind: 'claimed' });
   adminTokenEpoch += 1;
   revokedTokenNonces.clear();
   const token = issueAdminBearerToken();
@@ -1237,7 +1282,8 @@ app.post('/api/auth/setup', (req, res) => {
   });
 });
 
-app.post('/api/auth/unlock', (req, res) => {
+app.post('/api/auth/unlock', async (req, res) => {
+  await ensureAdminCredentialRestored();
   const ip = getClientIp(req);
   const limit = checkAuthRateLimit(ip);
   if (!limit.allowed) {
@@ -1286,7 +1332,7 @@ app.post('/api/auth/lock', (req, res) => {
   return res.json({ success: true });
 });
 
-app.post('/api/auth/change-password', requireAdminAuth, (req, res) => {
+app.post('/api/auth/change-password', requireAdminAuth, async (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
   if (typeof currentPassword !== 'string' || !verifyCurrentAdminPassword(currentPassword)) {
     return res.status(401).json({
@@ -1304,6 +1350,7 @@ app.post('/api/auth/change-password', requireAdminAuth, (req, res) => {
   const envPw = (process.env.ADMIN_PASSWORD || '').trim();
   const hashed = hashPasswordScrypt(newPassword);
   storedAdminCredential = { ...hashed, kind: envPw ? 'override' : 'claimed' };
+  await saveAdminCredential({ ...hashed, kind: envPw ? 'override' : 'claimed' });
   adminTokenEpoch += 1;
   revokedTokenNonces.clear();
 
@@ -1316,7 +1363,8 @@ app.post('/api/auth/change-password', requireAdminAuth, (req, res) => {
   });
 });
 
-app.post('/api/auth/reset-password', (req, res) => {
+app.post('/api/auth/reset-password', async (req, res) => {
+  await ensureAdminCredentialRestored();
   const ip = getClientIp(req);
   const limit = checkAuthRateLimit(ip);
   if (!limit.allowed) {
@@ -1367,6 +1415,7 @@ app.post('/api/auth/reset-password', (req, res) => {
       });
     }
     storedAdminCredential = null;
+    await clearAdminCredential();
     adminTokenEpoch += 1;
     revokedTokenNonces.clear();
     return res.json({
@@ -1385,6 +1434,7 @@ app.post('/api/auth/reset-password', (req, res) => {
 
   const hashed = hashPasswordScrypt(newPassword);
   storedAdminCredential = { ...hashed, kind: envPw ? 'override' : 'claimed' };
+  await saveAdminCredential({ ...hashed, kind: envPw ? 'override' : 'claimed' });
   adminTokenEpoch += 1;
   revokedTokenNonces.clear();
   const token = issueAdminBearerToken();
@@ -1399,8 +1449,8 @@ app.post('/api/auth/reset-password', (req, res) => {
 });
 
 // Integration status route (booleans + source labels only, never exposes raw keys)
-app.get('/api/status', requireAdminAuth, (req, res) => {
-  const keys = resolveKeys(req);
+app.get('/api/status', requireAdminAuth, async (req, res) => {
+  const keys = await resolveKeys(req);
   res.json({
     gemini: Boolean(keys.geminiKey),
     youtube: Boolean(keys.youtubePrimary),
@@ -1455,7 +1505,7 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
     return res.status(400).json({ error: 'Search query is required.' });
   }
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const cleanQuery = query.trim().slice(0, 200);
   const targetCount = Math.min(Math.max(Number(maxResults) || 50, 5), 100);
 
@@ -2031,7 +2081,7 @@ app.post('/api/ai/comment-draft', requireAdminAuth, async (req, res) => {
     return res.status(400).json({ error: 'channelName and videoTitle are required.' });
   }
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
   if (!ai) {
     return res.json({
@@ -2119,7 +2169,7 @@ Would you like us to share the sanitized creator shortlist so ${targetBrand} can
 Best regards,
 Creator Intelligence Desk`;
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
   if (!ai) {
     return res.json({ success: true, pitch: fallbackPitch });
@@ -2241,7 +2291,7 @@ We partitioned mutually exclusive Commercial Signals (sponsored_video vs. ad_rea
 (${disclaimer}) Want the sanitized shortlist?`,
   };
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
   if (!ai) {
     return res.json({
@@ -2311,7 +2361,7 @@ app.post('/api/ai/query', requireAdminAuth, async (req, res) => {
     return res.status(400).json({ error: 'Prompt is required.' });
   }
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
   if (!ai) {
     return res.status(400).json({
@@ -2364,7 +2414,7 @@ app.post('/api/enrich', requireAdminAuth, async (req, res) => {
     return res.status(400).json({ error: 'channelName is required.' });
   }
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const task = pushQueueTask('tavily_enrich', 'processing', 'normal', `${channelName} contact email`);
 
   try {
@@ -2474,7 +2524,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       : `${new Date().toISOString().replace('T', ' ').substring(0, 16)} UTC`;
   const disclaimer = `Snapshot captured via YouTube API on ${utcStamp}. Views and metadata are dynamic and will change.`;
 
-  const keys = resolveKeys(req);
+  const keys = await resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
 
   let rawBrandCount = 0;
