@@ -1170,7 +1170,16 @@ async function fetchLastThreeUploadsForChannels(
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, timestamp: new Date().toISOString() });
+  // Ops visibility without secrets: which build is live and whether the
+  // deployment can actually see the Redis store. Both are needed to tell a stale
+  // deployment apart from a project without the Upstash variables.
+  const diag = storageDiagnostics();
+  res.json({
+    ok: true,
+    timestamp: new Date().toISOString(),
+    commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'unknown',
+    storage: { backend: diag.backend, kvConfigured: diag.kvConfigured },
+  });
 });
 
 // Admin Lock & Auth Routes
