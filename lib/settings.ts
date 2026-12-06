@@ -29,12 +29,12 @@ export interface StoredSettings {
   /** Sending identity for the outreach engine. */
   resendApiKey: string;
   fromEmail: string;
-  /** Optional: override the 5/day cap. Never above HARD_MAX_DAILY_EMAILS. */
+  /** Optional: override the 15/day cap. Never above HARD_MAX_DAILY_EMAILS. */
   dailyEmailCap: number;
   updatedAt: string | null;
 }
 
-export const HARD_MAX_DAILY_EMAILS = 5;
+export const HARD_MAX_DAILY_EMAILS = 15;
 
 const EMPTY: StoredSettings = {
   youtubeApiKey: '',

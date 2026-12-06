@@ -74,7 +74,7 @@ const EMPTY_FORM = {
   slackWebhook: '',
   resendApiKey: '',
   fromEmail: '',
-  dailyEmailCap: 5,
+  dailyEmailCap: 15,
 };
 
 type FormState = typeof EMPTY_FORM;
@@ -135,7 +135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           slackWebhook: s.slackWebhook || '',
           resendApiKey: s.resendApiKey || '',
           fromEmail: s.fromEmail || '',
-          dailyEmailCap: s.dailyEmailCap || 5,
+          dailyEmailCap: s.dailyEmailCap || 15,
         });
       } else {
         onNotify(data?.error || 'Could not load settings.', 'bad');
@@ -575,12 +575,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="number"
                 min={1}
-                max={5}
+                max={15}
                 value={form.dailyEmailCap}
                 onChange={(e) => setForm((f) => ({ ...f, dailyEmailCap: Number(e.target.value) }))}
                 className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
               />
-              <p className="mt-1 text-[11px] text-slate-500">Hard maximum is 5 per day.</p>
+              <p className="mt-1 text-[11px] text-slate-500">Hard maximum is 15 per day.</p>
             </div>
           </div>
         </div>

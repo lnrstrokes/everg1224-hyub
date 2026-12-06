@@ -4,7 +4,7 @@
  * The user cannot send manually, so this is a scheduler, not a button. Two
  * hard constraints make it spam-safe:
  *
- *   1. MAX 5 emails per calendar day (UTC), counted from the send log — not
+ *   1. MAX 15 emails per calendar day (UTC), counted from the send log — not
  *      from the queue, so a retry can never push past the cap.
  *   2. A randomised 15–45 minute gap between consecutive sends. Each queued
  *      lead gets a `scheduled_at`; the processor only sends what is due.
@@ -14,7 +14,13 @@
  * design that survives a cold start.
  */
 
-import { appendRows, readSheetObjects, updateRange, ensureSheetTab } from './google-sheets.js';
+import {
+  appendRows,
+  readSheetObjects,
+  updateRange,
+  ensureSheetTab,
+  deleteSheetRow,
+} from './google-sheets.js';
 import type { ServiceAccount } from './google-sheets.js';
 import { TABS, OUTREACH_QUEUE_HEADERS } from './ai-tools.js';
 import { HARD_MAX_DAILY_EMAILS } from './settings.js';
@@ -68,6 +74,7 @@ export interface QueueRow {
   lastThreeTotalViews: number;
   status: string;
   scheduledAt: string;
+  approvedAt: string;
 }
 
 /**
@@ -90,7 +97,21 @@ export async function readQueue(sa: ServiceAccount, sheetId: string): Promise<Qu
     lastThreeTotalViews: Number(r.Last_3_Total_Views) || 0,
     status: (r.Status || 'queued').toLowerCase(),
     scheduledAt: r.Scheduled_At || '',
+    approvedAt: r.Approved_At || '',
   }));
+}
+
+/** Removes one lead from the Outreach_Queue tab. Returns false if not found. */
+export async function removeFromQueue(
+  sa: ServiceAccount,
+  sheetId: string,
+  leadId: string
+): Promise<boolean> {
+  if (!leadId) return false;
+  const rows = await readQueue(sa, sheetId);
+  const target = rows.find((r) => r.leadId === leadId);
+  if (!target) return false;
+  return deleteSheetRow(sa, sheetId, TABS.outreachQueue, target.rowIndex);
 }
 
 /**

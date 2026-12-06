@@ -298,6 +298,38 @@ export async function readSheetObjects(
   return result;
 }
 
+/** Deletes one data row (1-based, header row = 1) from a tab. */
+export async function deleteSheetRow(
+  sa: ServiceAccount,
+  spreadsheetId: string,
+  tab: string,
+  rowIndex: number
+): Promise<boolean> {
+  const meta = await getSpreadsheetMeta(sa, spreadsheetId);
+  const sheet = meta.find((m) => m.title === tab);
+  if (!sheet || rowIndex < 2) return false;
+
+  await sheetsFetch(sa, `/${spreadsheetId}:batchUpdate`, {
+    method: 'POST',
+    body: JSON.stringify({
+      requests: [
+        {
+          deleteDimension: {
+            range: {
+              sheetId: sheet.sheetId,
+              dimension: 'ROWS',
+              startIndex: rowIndex - 1,
+              endIndex: rowIndex,
+            },
+          },
+        },
+      ],
+    }),
+  });
+  invalidateSheetCache(spreadsheetId);
+  return true;
+}
+
 /** Clears all values in a tab but keeps the tab and its headers. */
 export async function clearTab(sa: ServiceAccount, spreadsheetId: string, tab: string): Promise<void> {
   const range = quoteTab(tab);
