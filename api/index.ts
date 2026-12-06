@@ -32,8 +32,14 @@ import {
   assertCanonicalConsistency,
   renderReportMarkdown,
   classifyLead,
+  resolveStoredSignal,
   canonicalToFacts,
 } from '../src/report/canonical.js';
+import {
+  isAffiliateBrand,
+  isKnownNoProgramBrand,
+  brandKey,
+} from '../src/report/brand-registry.js';
 
 try {
   dotenv.config();
@@ -468,11 +474,13 @@ const KNOWN_SHORT_BRANDS = new Set([
 // artifacts ("Open", "Fellow", "Developers") entered the brand table as sponsors.
 const GEAR_AFFILIATE_DOMAINS = ['amzn.to', 'amazon.', 'geni.us', 'shareasale.com'];
 
-// Brands with no affiliate/sponsorship program. A bare link or mention of one of
-// these is a creator showing their own tool, not evidence of a paid placement.
-const NO_AFFILIATE_PROGRAM_BRANDS = new Set([
-  'chatgpt', 'midjourney', 'notebooklm', 'notebook lm', 'notebook',
-]);
+// Brands with no affiliate/sponsorship program. Derived from the ONE brand
+// registry (src/report/brand-registry.ts) so the classifier, the report table
+// and the outreach list can never disagree about a brand's status.
+const NO_AFFILIATE_PROGRAM_BRANDS = new Set(
+  ['chatgpt', 'midjourney', 'notebooklm', 'notebooklm', 'notebook', 'runway', 'runwayml', 'dokkio']
+    .filter((b) => isKnownNoProgramBrand(b))
+);
 
 // Creator-owned products (books, courses) that read like a third-party sponsor.
 // Keyed by the alphanumeric-only form used by sanitizeDetectedBrand.
@@ -630,7 +638,7 @@ function sanitizeDetectedBrand(
 
   // Brands with no affiliate program: a bare link/mention is not a paid placement.
   // Counting one is how a plain mention becomes a phantom "sponsor" in the headline.
-  if (NO_AFFILIATE_PROGRAM_BRANDS.has(lower)) {
+  if (isKnownNoProgramBrand(cleaned) || NO_AFFILIATE_PROGRAM_BRANDS.has(lower)) {
     if (options.isAffiliateUrl) {
       return {
         brand: '',
@@ -804,6 +812,8 @@ function extractCommercialSignals(
       const host = new URL(u).hostname.replace(/^www\./, '').toLowerCase();
       const label = host.split('.')[0];
       return (
+        !isKnownNoProgramBrand(label) &&
+        !isKnownNoProgramBrand(host.replace(/\.[a-z]{2,}$/, '')) &&
         !NO_AFFILIATE_PROGRAM_BRANDS.has(label) &&
         !NO_AFFILIATE_PROGRAM_BRANDS.has(host.replace(/\.[a-z]{2,}$/, ''))
       );
@@ -3436,7 +3446,14 @@ app.get('/api/outreach/leads', requireAdminAuth, async (_req, res) => {
           classifyLead({
             channelName: r.Channel_Name || '',
             channelId: r.Channel_ID || '',
-            signal: r.Signal || r.Primary_Signal || 'unsponsored',
+            // Resolve the stored signal against the SAME brand registry the
+            // report uses. A sheet row that says "affiliate" for a brand with
+            // no documented program is clean here too — otherwise a creator
+            // could be clean in the report and monetized in the queue.
+            signal: resolveStoredSignal(
+              r.Signal || r.Primary_Signal || 'unsponsored',
+              r.Brand || r.Detected_Brand || r.Sanitized_Brand
+            ),
             isInstitutionalFlag: r.Is_Institutional,
           }) === 'clean_non_institutional'
       )

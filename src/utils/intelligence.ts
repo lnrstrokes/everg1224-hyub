@@ -1,4 +1,5 @@
 import { Lead, Mention, CpmSettings } from '../types';
+import { isKnownNoProgramBrand } from '../report/brand-registry.js';
 
 export interface AgencyNetwork {
   agencyEmail: string;
@@ -147,9 +148,13 @@ const CLIENT_COMMON_SINGLE_WORDS = new Set([
   'master', 'mentor', 'coach', 'tutor', 'buddy', 'ally', 'partner',
 ]);
 
-const CLIENT_NO_AFFILIATE_PROGRAM_BRANDS = new Set([
-  'chatgpt', 'midjourney', 'notebooklm', 'notebook lm', 'notebook',
-]);
+// Derived from the ONE brand registry so the client card can never disagree
+// with the server report about a brand's affiliate status.
+const CLIENT_NO_AFFILIATE_PROGRAM_BRANDS = new Set(
+  ['chatgpt', 'midjourney', 'notebooklm', 'notebook', 'runway', 'runwayml', 'dokkio'].filter((b) =>
+    isKnownNoProgramBrand(b)
+  )
+);
 
 const BRAND_NORMALIZATION_MAP: Record<string, string> = {
   'get-ryze': 'Ryze',

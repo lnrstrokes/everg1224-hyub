@@ -158,6 +158,37 @@ export interface CanonicalReport {
   };
   velocityCorrections: string[];
   filterLog: { item: string; reason: string }[];
+  /** Channels present in the sample but not analysed, disclosed rather than hidden. */
+  dataGaps: {
+    channelsInSample: number;
+    channelsAnalysed: number;
+    unanalysed: { channelName: string; views: number | null; reason: string }[];
+  };
+  /** Per-channel ledger so the velocity rule is checkable inside the report. */
+  channelLedger: {
+    channelName: string;
+    videos: number;
+    views: number;
+    subscribers: number | null;
+    avgDailyViews: number | null;
+    institutional: boolean;
+  }[];
+  /** Fresh vs evergreen examples for §4, so the age label is actually used. */
+  spotlight: {
+    fresh: { channelName: string; videoTitle: string; views: number | null; ageDays: number | null }[];
+    evergreen: { channelName: string; videoTitle: string; views: number | null; ageDays: number | null }[];
+  };
+  /** Sponsored rows whose brand could not be attributed — NOT an affiliate gate. */
+  sponsoredUnattributed: { channelName: string; videoId: string; views: number | null }[];
+  /** What the pin actually did this run. */
+  pinAudit: {
+    version: ReportVersion;
+    ids: string[];
+    changed: boolean;
+    dropped: string[];
+    added: string[];
+    recaptured: boolean;
+  };
   qaLog: { rule: string; change: string; reason: string }[];
   appendix: CanonicalAppendixRow[];
   outreachLeads: CanonicalOutreachLead[];
@@ -175,49 +206,28 @@ export const INSTITUTIONAL_DOMAINS = [
   'microsoft.com',
 ] as const;
 
-/**
- * Brands with a *publicly documented* affiliate or sponsorship program.
- * A brand absent from this map is NOT an affiliate brand, no matter how often a
- * link to it appears. This is the guard against the Midjourney / Runwayml class
- * of false positive: a bare link is not evidence of a program.
- */
-export const AFFILIATE_PROGRAM_EVIDENCE: Record<string, string> = {
-  hubspot: 'HubSpot Affiliate Program (public, hubspot.com/partners/affiliates)',
-  notion: 'Notion Affiliate Program (public)',
-  jasper: 'Jasper Affiliate Program (public)',
-  descript: 'Descript Affiliate Program (public)',
-  elevenlabs: 'ElevenLabs Affiliate Program (public)',
-  synthesia: 'Synthesia Affiliate Program (public)',
-  veed: 'VEED Affiliate Program (public)',
-  canva: 'Canva Affiliate Program (public)',
-  grammarly: 'Grammarly Affiliate Program (public)',
-  shopify: 'Shopify Affiliate Program (public)',
-  semrush: 'Semrush Affiliate Program (public)',
-  ahrefs: 'Ahrefs Affiliate Program (public)',
-  surfer: 'Surfer SEO Affiliate Program (public)',
-  'surfer-seo': 'Surfer SEO Affiliate Program (public)',
-  wix: 'Wix Affiliate Program (public)',
-  squarespace: 'Squarespace Affiliate Program (public)',
-  fiverr: 'Fiverr Affiliate Program (public)',
-  udemy: 'Udemy Affiliate Program (public)',
-  skillshare: 'Skillshare Affiliate Program (public)',
-  amazon: 'Amazon Associates (public)',
-  'amazon-associates': 'Amazon Associates (public)',
-};
+// The brand registry lives in its own module so the signal classifier, the
+// client sanitizer and this report table all read ONE list. Re-exported here so
+// existing imports keep working.
+export {
+  BRAND_REGISTRY,
+  AFFILIATE_PROGRAM_EVIDENCE,
+  NO_AFFILIATE_PROGRAM_BRANDS,
+  brandKey,
+  lookupBrand,
+  isAffiliateBrand,
+  isKnownNoProgramBrand,
+  verifyBrandAffiliate,
+  canonicalBrandName,
+} from './brand-registry.js';
 
-/** Brands explicitly known to have NO public affiliate program. */
-export const NO_AFFILIATE_PROGRAM_BRANDS = new Set([
-  'midjourney',
-  'runway',
-  'runwayml',
-  'runway-ml',
-  'notebooklm',
-  'openai',
-  'chatgpt',
-  'anthropic',
-  'claude',
-  'perplexity',
-]);
+import {
+  isAffiliateBrand,
+  isKnownNoProgramBrand,
+  brandKey,
+  canonicalBrandName,
+  verifyBrandAffiliate,
+} from './brand-registry.js';
 
 export function isInstitutionalChannel(channelName: string, channelId?: string): boolean {
   const hay = `${channelName || ''} ${channelId || ''}`.toLowerCase();
@@ -234,6 +244,25 @@ export function isInstitutionalChannel(channelName: string, channelId?: string):
  * /api/outreach/leads endpoint both call this, so a creator cannot be "clean"
  * in the report and "monetized" in the outreach queue.
  */
+/**
+ * Resolve a stored sheet signal against the brand registry.
+ *
+ * The sheet stores whatever the scan wrote. If it says `affiliate` for a brand
+ * with no documented program, that row is NOT monetized — and the outreach list
+ * must agree with the report. This is the same decision the report builder
+ * makes, exposed so the outreach endpoint cannot run its own classification.
+ */
+export function resolveStoredSignal(
+  signal: string | undefined | null,
+  brand: string | undefined | null
+): SignalKey {
+  const sig = String(signal || 'unsponsored') as SignalKey;
+  if (sig !== 'affiliate') return sig;
+  const b = String(brand || '').trim();
+  if (!b || b.startsWith('None')) return 'unsponsored';
+  return isAffiliateBrand(b) ? 'affiliate' : 'unsponsored';
+}
+
 export function classifyLead(input: {
   channelName: string;
   channelId?: string;
@@ -251,22 +280,6 @@ export function classifyLead(input: {
     return 'monetized';
   }
   return 'clean_non_institutional';
-}
-
-export function verifyBrandAffiliate(brand: string): {
-  verification: 'verified' | 'unverified';
-  evidence?: string;
-} {
-  const key = String(brand || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
-  const flat = key.replace(/-/g, '');
-  if (NO_AFFILIATE_PROGRAM_BRANDS.has(key) || NO_AFFILIATE_PROGRAM_BRANDS.has(flat)) {
-    return { verification: 'unverified' };
-  }
-  const evidence = AFFILIATE_PROGRAM_EVIDENCE[key] || AFFILIATE_PROGRAM_EVIDENCE[flat];
-  return evidence ? { verification: 'verified', evidence } : { verification: 'unverified' };
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +300,21 @@ export function escapeMarkdownCell(value: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/**
+ * Pseudo-brands that are not brands at all. They describe the *shape* of a
+ * signal, not a sponsor, so they must never enter the §3 brand table or the
+ * affiliate verification gate.
+ */
+export const PLACEHOLDER_BRANDS = new Set([
+  'Unattributed Commercial Signal',
+  'Sponsor / Affiliate Detected',
+  'Creator Donation / Tip Link',
+  'Self-Promotion (Excluded)',
+  'None (Clean Video)',
+  'None (No Commercial Links Detected)',
+  'None (No Ads)',
+]);
 
 export const EVERGREEN_AGE_DAYS = 180;
 
@@ -342,6 +370,13 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     ? mentions
     : mentions.filter((m) => pinnedSet.has(m.videoId));
 
+  // A pinned list cannot silently change between runs. If the incoming IDs
+  // differ from the stored pin, that is a re-capture and must be recorded.
+  const incomingSet = new Set(incomingIds);
+  const pinDropped = (pinnedVideoIds || []).filter((id) => !incomingSet.has(id));
+  const pinAdded = incomingIds.filter((id) => !new Set(pinnedVideoIds || []).has(id));
+  const pinChanged = pinDropped.length > 0 || pinAdded.length > 0;
+
   // --- Velocity reconciliation (must actually execute) ----------------------
   const velocityCorrections: string[] = [];
   const reconciled = scoped.map((m) => {
@@ -360,6 +395,60 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     return { ...m, dailyViews: expected } as CanonicalMention;
   });
 
+  // --- SIGNAL RE-DERIVATION FROM THE REGISTRY ------------------------------
+  // THE fix for the meta-pattern. An `affiliate` signal is only real if the
+  // brand behind it has a documented affiliate program. Before this step, §2
+  // counted a link as an affiliate signal while §3 called the same brand
+  // unverified — and the headline "N within monetized channels" was produced
+  // entirely by that disagreement. Now the classifier reads the registry, so
+  // §2 and §3 cannot disagree: they are the same decision.
+  const registryDemotions: string[] = [];
+  const sponsoredUnattributed: { channelName: string; videoId: string; views: number | null }[] = [];
+
+  const classified = reconciled.map((m) => {
+    const brand = String(m.brand || '').trim();
+
+    // A sponsored_video row with no attributable brand is a sponsorship, not an
+    // affiliate link. It belongs in its own line — a sponsorship does not need
+    // an affiliate program, so it must never sit in the affiliate gate.
+    if (m.signal === 'sponsored_video') {
+      const unattributed =
+        !brand ||
+        brand.startsWith('None') ||
+        brand === 'Unattributed Commercial Signal' ||
+        brand === 'Sponsor / Affiliate Detected';
+      if (unattributed) {
+        sponsoredUnattributed.push({
+          channelName: m.channelName,
+          videoId: m.videoId,
+          views: m.viewCount,
+        });
+      }
+      return m;
+    }
+
+    // An affiliate signal whose brand has no documented program is not a
+    // commercial signal at all. Demote it to clean and log the demotion.
+    if (m.signal === 'affiliate') {
+      if (!brand || brand.startsWith('None')) {
+        registryDemotions.push(
+          `Demoted ${m.channelName} (${m.videoId}) affiliate → unsponsored: no brand attributed.`
+        );
+        return { ...m, signal: 'unsponsored' as SignalKey, brand: undefined };
+      }
+      if (!isAffiliateBrand(brand)) {
+        const why = isKnownNoProgramBrand(brand)
+          ? 'registry records no documented affiliate program'
+          : 'brand not in registry — no documented affiliate program';
+        registryDemotions.push(
+          `Demoted ${m.channelName} (${m.videoId}) affiliate → unsponsored: "${brand}" — ${why}.`
+        );
+        return { ...m, signal: 'unsponsored' as SignalKey, brand: undefined };
+      }
+    }
+    return m;
+  });
+
   // --- Buckets (mutually exclusive) ----------------------------------------
   const bucketKeys: SignalKey[] = [
     'sponsored_video',
@@ -369,7 +458,7 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     'unsponsored',
   ];
   const buckets: CanonicalBucket[] = bucketKeys.map((key) => {
-    const rows = reconciled.filter((m) => m.signal === key);
+    const rows = classified.filter((m) => m.signal === key);
     return {
       key,
       videos: rows.length,
@@ -379,18 +468,18 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
   });
   const bucketOf = (k: SignalKey) => buckets.find((b) => b.key === k)!;
 
-  const totalVideos = reconciled.length;
-  const totalViews = sum(reconciled.map((m) => Number(m.viewCount || 0)));
-  const distinctChannels = new Set(reconciled.map(channelKey)).size;
+  const totalVideos = classified.length;
+  const totalViews = sum(classified.map((m) => Number(m.viewCount || 0)));
+  const distinctChannels = new Set(classified.map(channelKey)).size;
 
   // --- Clean split, derived from the SAME buckets --------------------------
   const monetizedChannelKeys = new Set<string>();
-  for (const m of reconciled) {
+  for (const m of classified) {
     if (m.signal === 'sponsored_video' || m.signal === 'ad_read' || m.signal === 'affiliate') {
       monetizedChannelKeys.add(channelKey(m));
     }
   }
-  const cleanRows = reconciled.filter((m) => m.signal === 'unsponsored');
+  const cleanRows = classified.filter((m) => m.signal === 'unsponsored');
   const cleanMonetized = cleanRows.filter((m) => monetizedChannelKeys.has(channelKey(m)));
   const cleanUntapped = cleanRows.filter((m) => !monetizedChannelKeys.has(channelKey(m)));
 
@@ -405,7 +494,7 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
 
   // --- Concentration, with the formula printed inline ----------------------
   const channelTotals = new Map<string, { name: string; views: number }>();
-  for (const m of reconciled) {
+  for (const m of classified) {
     const k = channelKey(m);
     const cur = channelTotals.get(k) || { name: m.channelName, views: 0 };
     cur.views += Number(m.viewCount || 0);
@@ -452,10 +541,16 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
 
   // --- Brands, with verification ------------------------------------------
   const brandMap = new Map<string, { count: number; views: number; signals: Set<string> }>();
-  for (const m of reconciled) {
+  for (const m of classified) {
     if (m.signal === 'unsponsored' || m.signal === 'donation') continue;
     const brand = String(m.brand || '').trim();
     if (!brand || brand.startsWith('None')) continue;
+    // Placeholder pseudo-brands are not brands. "Unattributed Commercial Signal"
+    // is a sponsored row whose sponsor could not be named — it is disclosed in
+    // §2's "sponsored, brand unattributed" line, and must NOT sit in the
+    // affiliate verification table, because a sponsorship does not need an
+    // affiliate program.
+    if (PLACEHOLDER_BRANDS.has(brand)) continue;
     const cur = brandMap.get(brand) || { count: 0, views: 0, signals: new Set<string>() };
     cur.count += 1;
     cur.views += Number(m.viewCount || 0);
@@ -483,12 +578,12 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
 
   // --- Filter log (every filter that actually fires) -----------------------
   const filterLog: { item: string; reason: string }[] = [];
-  for (const m of reconciled) {
+  for (const m of classified) {
     if (m.qaNote) filterLog.push({ item: `${m.channelName} (${m.videoId})`, reason: m.qaNote });
   }
 
   // --- Appendix, with escaped pipes and age-based evergreen label ----------
-  const appendix: CanonicalAppendixRow[] = reconciled.map((m) => {
+  const appendix: CanonicalAppendixRow[] = classified.map((m) => {
     const age = ageInDays(m.publishedAt, m.daysSincePublished);
     return {
       channelName: m.channelName,
@@ -519,6 +614,76 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
       classification,
     };
   });
+
+  // --- Data gaps: channels in the sample that were not analysed ------------
+  // A channel that appears in the sample but has no analysed video is disclosed
+  // here rather than silently dropped from the count.
+  const analysedChannelKeys = new Set(classified.map(channelKey));
+  const sampleChannelKeys = new Set(mentions.map(channelKey));
+  const unanalysed: { channelName: string; views: number | null; reason: string }[] = [];
+  for (const m of mentions) {
+    const k = channelKey(m);
+    if (!analysedChannelKeys.has(k) && !unanalysed.some((u) => u.channelName === m.channelName)) {
+      unanalysed.push({
+        channelName: m.channelName,
+        views: m.viewCount,
+        reason: 'In sample but no analysed video in this snapshot (not in the pinned list).',
+      });
+    }
+  }
+  const dataGaps = {
+    channelsInSample: sampleChannelKeys.size,
+    channelsAnalysed: analysedChannelKeys.size,
+    unanalysed,
+  };
+
+  // --- Per-channel ledger: makes the velocity rule checkable in the report --
+  const ledgerMap = new Map<
+    string,
+    { name: string; videos: number; views: number; daily: number[]; subs: number | null }
+  >();
+  for (const m of classified) {
+    const k = channelKey(m);
+    const cur =
+      ledgerMap.get(k) || { name: m.channelName, videos: 0, views: 0, daily: [], subs: null };
+    cur.videos += 1;
+    cur.views += Number(m.viewCount || 0);
+    const d = Number((m as any).dailyViews || 0);
+    if (d > 0) cur.daily.push(d);
+    const subs = Number((m as any).subscribers || 0);
+    if (subs > 0) cur.subs = subs;
+    ledgerMap.set(k, cur);
+  }
+  const channelLedger = Array.from(ledgerMap.values())
+    .map((v) => ({
+      channelName: v.name,
+      videos: v.videos,
+      views: v.views,
+      subscribers: v.subs,
+      avgDailyViews: v.daily.length ? Math.round(sum(v.daily) / v.daily.length) : null,
+      institutional: isInstitutionalChannel(v.name),
+    }))
+    .sort((a, b) => b.views - a.views);
+
+  // --- §4 spotlight: fresh vs evergreen, so the age label is actually used --
+  const spotlightRows = classified
+    .map((m) => ({
+      channelName: m.channelName,
+      videoTitle: m.videoTitle || '(untitled)',
+      views: m.viewCount,
+      ageDays: ageInDays(m.publishedAt, m.daysSincePublished),
+    }))
+    .filter((r) => r.ageDays !== null);
+  const spotlight = {
+    fresh: spotlightRows
+      .filter((r) => (r.ageDays as number) < EVERGREEN_AGE_DAYS)
+      .sort((a, b) => Number(b.views || 0) - Number(a.views || 0))
+      .slice(0, 3),
+    evergreen: spotlightRows
+      .filter((r) => (r.ageDays as number) >= EVERGREEN_AGE_DAYS)
+      .sort((a, b) => Number(b.views || 0) - Number(a.views || 0))
+      .slice(0, 3),
+  };
 
   // --- Scope ---------------------------------------------------------------
   const searchConfigLine =
@@ -577,7 +742,10 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     `Mutually exclusive signal counts: ${bucketOf('sponsored_video').videos} sponsored_video, ${bucketOf('ad_read').videos} ad_read, ${bucketOf('affiliate').videos} affiliate` +
     (bucketOf('donation').videos > 0 ? `, ${bucketOf('donation').videos} donation/tip links (non-commercial)` : '') +
     `, and ${bucketOf('unsponsored').videos} Clean Videos (${cleanSplit.monetized.videos} within monetized channels, ${cleanSplit.untapped.videos} on unmonetized/fully untapped channels). ` +
-    `Pinned video list: ${pinned.length} IDs (report ${reportVersion}). ${disclaimer}`;
+    (registryDemotions.length > 0
+      ? `${registryDemotions.length} affiliate signal(s) were demoted to clean because their brand has no documented affiliate program, so the monetized-channel count reflects only verified programs. `
+      : '') +
+    `Pinned video list: ${pinned.length} IDs (report ${reportVersion}${pinChanged ? ', re-captured this run' : ', unchanged'}). ${disclaimer}`;
 
   const qaLog: { rule: string; change: string; reason: string }[] = [
     {
@@ -607,7 +775,30 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
       reason: 'A bare link is not evidence of an affiliate program (Midjourney / Runwayml false-positive class).',
     },
     {
-      rule: '5. Appendix Formatting',
+      rule: '5. Brand Registry (single source of truth)',
+      change:
+        registryDemotions.length > 0
+          ? `${registryDemotions.length} affiliate signal(s) demoted to clean because the brand has no documented affiliate program. §2 and §3 now read the same registry, so they cannot disagree.`
+          : 'Every affiliate signal maps to a brand with a documented affiliate program in the registry.',
+      reason: 'A link is an affiliate signal if and only if its brand has a documented program.',
+    },
+    {
+      rule: '6. Pin Integrity',
+      change: pinChanged
+        ? `Pinned list changed: ${pinDropped.length} dropped, ${pinAdded.length} added. Recorded as a re-capture.`
+        : `Pinned list unchanged (${pinned.length} IDs, report ${reportVersion}).`,
+      reason: 'A pinned list cannot silently change between runs.',
+    },
+    {
+      rule: '7. Data Gaps',
+      change:
+        unanalysed.length > 0
+          ? `${dataGaps.channelsInSample} channels in sample, ${dataGaps.channelsAnalysed} analysed; ${unanalysed.length} disclosed as unanalysed.`
+          : `${dataGaps.channelsAnalysed} channels analysed, none unanalysed.`,
+      reason: 'A channel in the sample that is not analysed must be disclosed, not hidden.',
+    },
+    {
+      rule: '8. Appendix Formatting',
       change: 'Pipe characters escaped in channel names; trailing whitespace stripped; evergreen/stale label applied by age (≥ 180 days).',
       reason: 'Multi-word channel names must not break Markdown columns.',
     },
@@ -633,6 +824,18 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     brands,
     velocityCorrections,
     filterLog,
+    dataGaps,
+    channelLedger,
+    spotlight,
+    sponsoredUnattributed,
+    pinAudit: {
+      version: reportVersion,
+      ids: pinned,
+      changed: pinChanged,
+      dropped: pinDropped,
+      added: pinAdded,
+      recaptured: Boolean(recapture),
+    },
     qaLog,
     appendix,
     outreachLeads,
@@ -724,6 +927,78 @@ export function assertCanonicalConsistency(c: CanonicalReport): void {
     failures.push(`Appendix rows ${c.appendix.length} ≠ total videos ${c.totals.videos}.`);
   }
 
+  // --- §2 ↔ §3: a brand may not be counted as an affiliate signal while the
+  // brand table calls it unverified. This is the exact contradiction that
+  // produced four runs of a wrong headline.
+  const unverifiedNames = new Set(c.brands.unverified.map((b) => brandKey(b.brand)));
+  for (const b of c.brands.verified) {
+    if (unverifiedNames.has(brandKey(b.brand))) {
+      failures.push(
+        `Brand "${b.brand}" appears in BOTH verified and unverified brand tables — §2 and §3 disagree.`
+      );
+    }
+  }
+  // Every brand carrying an affiliate signal must be verified.
+  for (const b of c.brands.unverified) {
+    if (b.signals.includes('affiliate')) {
+      failures.push(
+        `Brand "${b.brand}" carries an affiliate signal in §2 but is unverified in §3 — the classifier is not reading the registry.`
+      );
+    }
+  }
+
+  // --- A sponsored row must never sit in the affiliate gate.
+  const sponsoredIds = new Set(c.sponsoredUnattributed.map((r) => r.videoId));
+  for (const b of [...c.brands.verified, ...c.brands.unverified]) {
+    if (b.signals.includes('sponsored_video') && b.signals.includes('affiliate')) {
+      failures.push(
+        `Brand "${b.brand}" mixes sponsored_video and affiliate signals — a sponsorship does not need an affiliate program.`
+      );
+    }
+  }
+  if (sponsoredIds.size > 0) {
+    const affiliateBrandNames = new Set(
+      [...c.brands.verified, ...c.brands.unverified].map((b) => brandKey(b.brand))
+    );
+    for (const r of c.sponsoredUnattributed) {
+      if (affiliateBrandNames.has(brandKey(r.channelName))) {
+        failures.push(
+          `Sponsored-unattributed row ${r.videoId} (${r.channelName}) also appears in the affiliate brand table.`
+        );
+      }
+    }
+  }
+
+  // --- Pin integrity: the pinned list must match the appendix exactly, and a
+  // changed pin must be recorded as a re-capture.
+  const appendixIds = new Set(c.appendix.map((r) => r.videoId));
+  const pinnedIds = new Set(c.pinnedVideoIds);
+  if (appendixIds.size !== pinnedIds.size) {
+    failures.push(
+      `Appendix has ${appendixIds.size} distinct video IDs but the pin holds ${pinnedIds.size}.`
+    );
+  }
+  for (const id of c.pinnedVideoIds) {
+    if (!appendixIds.has(id)) {
+      failures.push(`Pinned video ${id} is missing from the appendix — the pin was not honoured.`);
+    }
+  }
+  if (c.pinAudit.changed && !c.pinAudit.recaptured) {
+    failures.push(
+      `Pinned list changed (${c.pinAudit.dropped.length} dropped, ${c.pinAudit.added.length} added) without a re-capture flag — a pin cannot change silently.`
+    );
+  }
+  if (c.pinAudit.ids.length !== c.pinnedVideoIds.length) {
+    failures.push('pinAudit.ids disagrees with pinnedVideoIds.');
+  }
+
+  // --- Data gaps must reconcile: analysed + unanalysed = in sample.
+  if (c.dataGaps.channelsAnalysed + c.dataGaps.unanalysed.length !== c.dataGaps.channelsInSample) {
+    failures.push(
+      `Data gaps do not reconcile: ${c.dataGaps.channelsAnalysed} analysed + ${c.dataGaps.unanalysed.length} unanalysed ≠ ${c.dataGaps.channelsInSample} in sample.`
+    );
+  }
+
   if (failures.length > 0) throw new ReportConsistencyError(failures);
 }
 
@@ -772,7 +1047,7 @@ ${c.executiveSummary}
 - **Paid Placement (\`sponsored_video\`)**: ${b('sponsored_video').videos} videos · ${b('sponsored_video').views.toLocaleString()} Snapshot Views
 - **Ad Read Mention (\`ad_read\`)**: ${b('ad_read').videos} videos · ${b('ad_read').views.toLocaleString()} Snapshot Views
 - **Affiliate URL (\`affiliate\`)**: ${b('affiliate').videos} videos · ${b('affiliate').views.toLocaleString()} Snapshot Views${b('donation').videos > 0 ? `\n- **Creator Support (\`donation\` — Non-Commercial)**: ${b('donation').videos} videos · ${b('donation').views.toLocaleString()} Snapshot Views` : ''}
-- **Clean Video (\`unsponsored\`)**: ${b('unsponsored').videos} videos · ${b('unsponsored').views.toLocaleString()} Snapshot Views — split into **${c.cleanSplit.monetized.videos} videos on ${c.cleanSplit.monetized.channels} monetized channel(s)** (${c.cleanSplit.monetized.views.toLocaleString()} views) and **${c.cleanSplit.untapped.videos} videos on ${c.cleanSplit.untapped.channels} untapped channel(s)** (${c.cleanSplit.untapped.views.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
+${c.sponsoredUnattributed.length > 0 ? `- **Sponsored, brand unattributed**: ${c.sponsoredUnattributed.length} video(s) · ${c.sponsoredUnattributed.reduce((a, r) => a + Number(r.views || 0), 0).toLocaleString()} Snapshot Views — a sponsorship does not need an affiliate program, so these are NOT in the affiliate gate.\n` : ''}- **Clean Video (\`unsponsored\`)**: ${b('unsponsored').videos} videos · ${b('unsponsored').views.toLocaleString()} Snapshot Views — split into **${c.cleanSplit.monetized.videos} videos on ${c.cleanSplit.monetized.channels} monetized channel(s)** (${c.cleanSplit.monetized.views.toLocaleString()} views) and **${c.cleanSplit.untapped.videos} videos on ${c.cleanSplit.untapped.channels} untapped channel(s)** (${c.cleanSplit.untapped.views.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
 
 ## 3. Top Brands (Sanitized & Verified)
 *Only brands with a documented affiliate/sponsorship program are counted as affiliate brands.*
@@ -781,6 +1056,12 @@ ${brandLines || '- No verified external brand names extracted in this sample.'}$
 ## 4. Clean Video Spotlight
 *Text-based signals only; visual/verbal placements not detected. Brand-owned SaaS vendor channels excluded.*
 *Concentration & age: ${c.cleanSplit.untapped.videos} clean videos on ${c.cleanSplit.untapped.channels} untapped channel(s). ${c.concentration.cleanFormula}. Videos published 180+ days ago are labelled evergreen/stale — they are not fresh inventory.*
+
+**Fresh inventory (< 180 days):**
+${c.spotlight.fresh.length ? c.spotlight.fresh.map((r) => `- ${escapeMarkdownCell(r.channelName)} — ${escapeMarkdownCell(r.videoTitle)} · ${fmt(r.views)} views · ${r.ageDays}d old`).join('\n') : '- None in this snapshot.'}
+
+**Evergreen / stale (≥ 180 days):**
+${c.spotlight.evergreen.length ? c.spotlight.evergreen.map((r) => `- ${escapeMarkdownCell(r.channelName)} — ${escapeMarkdownCell(r.videoTitle)} · ${fmt(r.views)} views · ${r.ageDays}d old`).join('\n') : '- None in this snapshot.'}
 
 ## 5. Cross-Niche Opportunities (Hypothesis — Not Measured Here)
 - **Not measured in this snapshot**: the audited sample covers only "${c.scope.query || c.scope.title || 'this query'}". No adjacent-vertical videos were captured, so this report claims no cross-niche inventory, view volume, or arbitrage value.
@@ -793,6 +1074,8 @@ ${brandLines || '- No verified external brand names extracted in this sample.'}$
 - **Single-video dependent**: ${c.consistency.singleVideoDependent}
 - **Insufficient data (not penalised)**: ${c.consistency.insufficient}
 
+*${c.consistency.rows.length} channel(s) with last-three data shown below, out of ${c.totals.distinctChannels} distinct channels in the sample. ${c.totals.distinctChannels - c.consistency.rows.length} channel(s) had no last-three data and are not listed.*
+
 | Channel | Consistency | Videos above threshold | Threshold (views) | Top video share | Score adj. |
 |---|---|---|---|---|---|
 ${consistencyTable || '| — | n/a | n/a | n/a | n/a | n/a |'}
@@ -802,10 +1085,17 @@ ${c.qaLog.map((q) => `- **${q.rule}**: ${q.change} *(${q.reason})*`).join('\n')}
 ${c.velocityCorrections.length > 0 ? `\n**Velocity replacements:**\n${c.velocityCorrections.map((v) => `- ${v}`).join('\n')}` : ''}
 ${c.filterLog.length > 0 ? `\n**Filter actions:**\n${c.filterLog.map((f) => `- ${f.item}: ${f.reason}`).join('\n')}` : ''}
 
+**Data gaps:** ${c.dataGaps.channelsInSample} channel(s) in the sample, ${c.dataGaps.channelsAnalysed} analysed.${c.dataGaps.unanalysed.length ? `\n${c.dataGaps.unanalysed.map((u) => `- ${escapeMarkdownCell(u.channelName)} (${fmt(u.views)} views): ${u.reason}`).join('\n')}` : ' None unanalysed.'}
+
+**Per-channel ledger (subs + daily velocity):**
+| Channel | Videos | Snapshot Views | Subscribers | Avg Daily Views | Institutional |
+|---|---|---|---|---|---|
+${c.channelLedger.map((r) => `| ${escapeMarkdownCell(r.channelName)} | ${r.videos} | ${fmt(r.views)} | ${r.subscribers === null ? 'n/a' : r.subscribers.toLocaleString()} | ${r.avgDailyViews === null ? 'n/a' : r.avgDailyViews.toLocaleString()} | ${r.institutional ? 'TRUE' : 'FALSE'} |`).join('\n')}
+
 ## 8. Methodology & Definitions
 **Data source.** YouTube Data API v3. Snapshot captured ${c.capturedAtUtc}. Views and metadata are dynamic and will change after capture.
 
-**Pinned dataset.** This report is built from ${c.pinnedVideoIds.length} pinned video IDs (report ${c.reportVersion}). A re-run reuses this list unless explicitly asked to re-capture, so "full market" means this exact list.
+**Pinned dataset.** This report is built from ${c.pinnedVideoIds.length} pinned video IDs (report ${c.reportVersion}). A re-run reuses this list unless explicitly asked to re-capture, so "full market" means this exact list.${c.pinAudit.changed ? ` **This run re-captured the list:** ${c.pinAudit.dropped.length} ID(s) dropped, ${c.pinAudit.added.length} added.` : ' The list is unchanged from the stored pin.'}
 
 **Metric definitions.**
 - **Snapshot Views** = \`statistics.viewCount\` at capture time.
