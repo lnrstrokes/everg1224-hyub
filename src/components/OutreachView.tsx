@@ -300,10 +300,10 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
                 const defaultDraft = isUntapped
                   ? `Hey ${item.channelName} — really enjoyed "${
                       item.topVideoTitle || 'your video'
-                    }"! Your organic traffic here is impressive, and we noticed it doesn't have an active brand sponsor yet. We'd love to add your channel to our vetted roster of creators eligible for paid brand sponsorships—where is the best place to send details?`
+                    }"! Your organic traffic here is impressive, and we noticed it doesn't have an active brand sponsor yet. We'd love to add your channel to our vetted roster of creators eligible for paid brand sponsorships—where is the best place to send details?\n\n— You can reply STOP to unsubscribe at any time.`
                   : `Hey ${item.channelName} — really enjoyed "${
                       item.topVideoTitle || 'your latest video'
-                    }". We're onboarding select creators in ${item.niche} to our active sponsor roster for upcoming paid campaigns—where is the best place to send over a quick brief?`;
+                    }". We're onboarding select creators in ${item.niche} to our active sponsor roster for upcoming paid campaigns—where is the best place to send over a quick brief?\n\n— You can reply STOP to unsubscribe at any time.`;
                 const commentText = item.commentDraft || defaultDraft;
 
                 return (
@@ -334,6 +334,16 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
                             <span className="inline-flex items-center gap-1 text-amber-300 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20">
                               No Public Email — Comment Outreach Ready
                             </span>
+                          )}
+                          {item.phone && (
+                            <a
+                              href={`https://wa.me/${item.phone.replace(/[^0-9]/g, '')}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-green-400 bg-green-500/10 px-2.5 py-0.5 rounded-full border border-green-500/20 text-xs"
+                            >
+                              WhatsApp
+                            </a>
                           )}
                           <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300">
                             Benchmark Tier: <strong className="text-white">{item.suggestedRate}</strong>
