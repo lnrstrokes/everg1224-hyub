@@ -1,4 +1,7 @@
 import { Lead, Mention, CpmSettings } from '../types';
+import { reclassifyExcludedToUnsponsored } from './exclusionList';
+
+export { reclassifyExcludedToUnsponsored } from './exclusionList';
 
 export interface AgencyNetwork {
   agencyEmail: string;
@@ -196,16 +199,14 @@ export function sanitizePromoCode(rawCode?: string | null): string | null {
  */
 export function normalizeSignalType(
   rawType: string | undefined,
-  hasAdsOrMonetization?: boolean,
+  hasAdsOrMonetization: boolean | undefined,
   snippet?: string,
   brand?: string
 ): 'sponsored_video' | 'ad_read' | 'affiliate' | 'donation' | 'unsponsored' {
   if (rawType === 'donation') return 'donation';
   const combinedText = `${snippet || ''} ${brand || ''}`;
   const hasDonationMarker = DONATION_DOMAIN_RX.test(combinedText);
-  const hasExplicitPaidClause = /\b(sponsored by|paid promotion|in partnership with|brought to you by|use code|promo code|affiliate)\b/i.test(
-    snippet || ''
-  );
+  const hasExplicitPaidClause = /\b(sponsored by|paid promotion|in partnership with|brought to you by|use code|promo code|affiliate)\b/i.test(snippet || '');
   if (hasDonationMarker && !hasExplicitPaidClause && rawType !== 'ad_read') {
     return 'donation';
   }
@@ -220,7 +221,7 @@ export function normalizeSignalType(
 
 export function isCommercialSignal(
   rawType: string | undefined,
-  hasAdsOrMonetization?: boolean,
+  hasAdsOrMonetization: boolean | undefined,
   snippet?: string,
   brand?: string
 ): boolean {
@@ -391,7 +392,10 @@ export function computeBrandSanitizationAudit(mentions: Mention[]): BrandSanitiz
   const actionsSet = new Set<string>();
 
   for (const m of mentions) {
-    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+    const reclassified = reclassifyExcludedToUnsponsored(m.brand, m.type, m.hasAdsOrMonetization);
+    const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
+    const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
+    const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
     if (signal === 'unsponsored' || signal === 'donation') continue;
 
     const raw = (m.brand || '').trim();
@@ -710,7 +714,10 @@ export function clusterMentionsByBrand(mentions: Mention[]): BrandCluster[] {
   const map = new Map<string, BrandCluster>();
 
   for (const m of paidMentions) {
-    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+    const reclassified = reclassifyExcludedToUnsponsored(m.brand, m.type, m.hasAdsOrMonetization);
+    const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
+    const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
+    const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
     if (signal === 'unsponsored' || signal === 'donation') continue;
     const sanitized = sanitizeBrandLabel(m.brand, m.channelName, signal);
     if (sanitized.isSelfPromotion) {
@@ -765,7 +772,10 @@ export function computeAdFormatBreakdown(mentions: Mention[]): AdFormatMetric[] 
   const totalsByType = new Map<'sponsored_video' | 'ad_read' | 'affiliate', { count: number; totalViews: number }>();
 
   for (const m of commercial) {
-    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+    const reclassified = reclassifyExcludedToUnsponsored(m.brand, m.type, m.hasAdsOrMonetization);
+    const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
+    const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
+    const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
     if (signal === 'unsponsored' || signal === 'donation') continue;
     const cur = totalsByType.get(signal) || { count: 0, totalViews: 0 };
     cur.count += 1;
@@ -796,7 +806,10 @@ export function analyzePromoCodes(mentions: Mention[]): PromoCodeIntel[] {
   for (const m of mentions) {
     const validCode = sanitizePromoCode(m.code);
     if (!validCode) continue;
-    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+    const reclassified = reclassifyExcludedToUnsponsored(m.brand, m.type, m.hasAdsOrMonetization);
+    const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
+    const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
+    const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
     if (signal === 'donation' || signal === 'unsponsored') continue;
     const sanitized = sanitizeBrandLabel(m.brand, m.channelName, signal);
     if (sanitized.isSelfPromotion) continue;
