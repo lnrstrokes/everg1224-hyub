@@ -264,8 +264,88 @@ async function runGemini(
 /* Groq                                                                       */
 /* -------------------------------------------------------------------------- */
 
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
 const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
+
+/**
+ * Groq retires models without notice — `llama-3.3-70b-versatile` already answers
+ * `model_not_found` on some accounts — so the model is resolved from the
+ * account's own model list instead of being hard-coded. `GROQ_MODEL` overrides
+ * the whole resolution when set.
+ */
+const GROQ_PREFERRED_MODELS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3-32b',
+  'moonshotai/kimi-k2-instruct',
+  'deepseek-r1-distill-llama-70b',
+  'gemma2-9b-it',
+];
+
+/** Model ids Groq lists that cannot do chat completions. */
+const GROQ_NON_CHAT = /whisper|tts|guard|embed|moderation|rerank/i;
+
+let groqModelCache: { key: string; model: string; at: number } | null = null;
+const GROQ_MODEL_CACHE_MS = 10 * 60_000;
+
+async function listGroqModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch(GROQ_MODELS_URL, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const json: any = await res.json().catch(() => null);
+    return Array.isArray(json?.data)
+      ? json.data.map((m: any) => String(m?.id || '')).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function resolveGroqModel(apiKey: string, force = false): Promise<string> {
+  const override = (process.env.GROQ_MODEL || '').trim();
+  if (override) return override;
+
+  const cached = groqModelCache;
+  if (!force && cached && cached.key === apiKey && Date.now() - cached.at < GROQ_MODEL_CACHE_MS) {
+    return cached.model;
+  }
+
+  const available = await listGroqModels(apiKey);
+  const chatModels = available.filter((m) => !GROQ_NON_CHAT.test(m));
+  const model =
+    GROQ_PREFERRED_MODELS.find((m) => chatModels.includes(m)) ||
+    chatModels.find((m) => /instruct|versatile|chat/i.test(m)) ||
+    chatModels[0] ||
+    '';
+
+  if (!model) {
+    throw httpError(
+      400,
+      `Groq has no chat model available for this API key. Available: ${
+        available.slice(0, 8).join(', ') || 'none'
+      }. Set GROQ_MODEL in the environment to pin one.`
+    );
+  }
+
+  groqModelCache = { key: apiKey, model, at: Date.now() };
+  return model;
+}
+
+/** True when Groq rejected the model name rather than our payload. */
+function isModelNotFound(status: number, body: string): boolean {
+  if (status !== 400 && status !== 404) return false;
+  const lower = body.toLowerCase();
+  return (
+    lower.includes('model_not_found') ||
+    lower.includes('does not exist') ||
+    lower.includes('decommissioned') ||
+    lower.includes('not supported')
+  );
+}
 
 function groqToolDefs(names: ToolName[]) {
   const all: Record<ToolName, any> = {
@@ -303,16 +383,17 @@ async function runGroq(messages: ChatMessage[], ctx: ToolContext, keys: string[]
     ];
 
     let finalText = '';
+    let model = await resolveGroqModel(apiKey);
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-      const res = await fetch(GROQ_URL, {
+    const callModel = (m: string) =>
+      fetch(GROQ_URL, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: GROQ_MODEL,
+          model: m,
           messages: convo,
           temperature: GROQ_TEMPERATURE,
           tools: groqToolDefs(GROQ_TOOL_NAMES),
@@ -320,9 +401,28 @@ async function runGroq(messages: ChatMessage[], ctx: ToolContext, keys: string[]
         }),
       });
 
-      const text = await res.text();
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      let res = await callModel(model);
+      let text = await res.text();
+
+      // The account may not have the cached model (retired, or the key moved to
+      // another account). Re-resolve from Groq's own list once and retry the
+      // same round rather than failing the whole conversation.
+      if (isModelNotFound(res.status, text)) {
+        model = await resolveGroqModel(apiKey, true);
+        res = await callModel(model);
+        text = await res.text();
+      }
+
       if (!res.ok) {
-        throw httpError(res.status, `Groq error: ${text.slice(0, 300)}`);
+        let detail = text.slice(0, 300);
+        try {
+          const parsed = JSON.parse(text);
+          detail = String(parsed?.error?.message || detail);
+        } catch {
+          // Not JSON — keep the raw provider text.
+        }
+        throw httpError(res.status, `Groq error: ${detail}`);
       }
 
       const json: any = JSON.parse(text);

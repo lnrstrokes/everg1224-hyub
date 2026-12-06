@@ -15,6 +15,7 @@ import {
   type ServiceAccount,
 } from './google-sheets.js';
 import { discoverChannelsByKeyword, scanChannel, type ChannelScanResult } from './youtube-pipeline.js';
+import { logActivity } from './activity-log.js';
 
 /** Canonical tab names — one place, so tools and UI can never disagree. */
 export const TABS = {
@@ -208,6 +209,12 @@ async function fetchYoutubeData(ctx: ToolContext, args: Record<string, unknown>)
   }
 
   if (!targets.length) {
+    await logActivity(ctx.serviceAccount, ctx.sheetId, {
+      action: 'search',
+      status: 'error',
+      target: keyword || 'no channels supplied',
+      detail: 'no channels to scan',
+    });
     return {
       ok: false,
       data: { error: 'Provide either `channels` (ids/handles) or a `keyword` to discover channels.' },
@@ -220,12 +227,27 @@ async function fetchYoutubeData(ctx: ToolContext, args: Record<string, unknown>)
     results.push(await scanChannel(target, ctx.youtubeApiKey, 3));
   }
 
+  const failed = results.filter((r) => r.error);
+
+  // Every search is logged, including partial failures, so a scan is traceable
+  // even when the model's reply is later lost or the transcript is cleared.
+  await logActivity(ctx.serviceAccount, ctx.sheetId, {
+    action: 'search',
+    status: failed.length ? 'error' : 'ok',
+    target: keyword ? `keyword: ${keyword}` : limited.join(', '),
+    detail: `scanned ${results.length} channel(s), ${
+      results.filter((r) => r.isInstitutional).length
+    } institutional, ${failed.length} failed${
+      failed.length ? `: ${failed.map((r) => `${r.channelId} (${r.error})`).join('; ')}` : ''
+    }`,
+  });
+
   return {
     ok: true,
     data: {
       scanned: results.length,
       institutionalCount: results.filter((r) => r.isInstitutional).length,
-      failed: results.filter((r) => r.error).map((r) => ({ channelId: r.channelId, error: r.error })),
+      failed: failed.map((r) => ({ channelId: r.channelId, error: r.error })),
       channels: results.map((r) => ({
         channelId: r.channelId,
         channelTitle: r.channelTitle,
@@ -304,6 +326,19 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
   ];
 
   await appendRows(sa, sheetId, TABS.outreachQueue, [...OUTREACH_QUEUE_HEADERS], [row]);
+
+  await logActivity(ctx.serviceAccount, ctx.sheetId, {
+    action: 'lead',
+    status: 'ok',
+    target: `${match.Channel_Name || channelName} (${match.Channel_ID || channelId})`,
+    detail: email || match.Email ? `approved with email ${email || match.Email}` : 'approved without an email',
+  });
+  await logActivity(ctx.serviceAccount, ctx.sheetId, {
+    action: 'outreach',
+    status: 'ok',
+    target: `${match.Channel_Name || channelName} (${match.Channel_ID || channelId})`,
+    detail: `queued as ${leadId}`,
+  });
 
   return {
     ok: true,

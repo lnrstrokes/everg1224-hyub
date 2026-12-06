@@ -18,6 +18,7 @@ import { appendRows, readSheetObjects, updateRange, ensureSheetTab } from './goo
 import type { ServiceAccount } from './google-sheets.js';
 import { TABS, OUTREACH_QUEUE_HEADERS } from './ai-tools.js';
 import { HARD_MAX_DAILY_EMAILS } from './settings.js';
+import { FOLLOW_UP_DAYS, followUpDueAt, logActivity } from './activity-log.js';
 
 export const MIN_DELAY_MINUTES = 15;
 export const MAX_DELAY_MINUTES = 45;
@@ -329,6 +330,25 @@ export async function processOutreachQueue(
   await updateRange(sa, sheetId, `'${TABS.outreachQueue}'!${statusLetter}${target.rowIndex}`, [
     [outcome.ok ? 'sent' : 'failed'],
   ]);
+
+  // Record the email in Activity_Log so sends are auditable outside
+  // Outreach_Log, and schedule the follow-up that this send implies.
+  await logActivity(sa, sheetId, {
+    action: 'email',
+    status: outcome.ok ? 'ok' : 'error',
+    target: `${target.channelName} <${target.email}>`,
+    detail: outcome.ok
+      ? `${subject}${outcome.id ? ` (${outcome.id})` : ''}`
+      : outcome.error || 'send failed',
+  });
+  if (outcome.ok) {
+    await logActivity(sa, sheetId, {
+      action: 'follow_up',
+      status: 'ok',
+      target: `${target.channelName} <${target.email}>`,
+      detail: `due ${followUpDueAt(now)} (day ${FOLLOW_UP_DAYS} after this email)`,
+    });
+  }
 
   return {
     processed: true,

@@ -48,12 +48,57 @@ const SUGGESTIONS: Record<ChatModel, string[]> = {
   ],
 };
 
+/** The transcript is persisted so the assistant always opens preloaded with
+ *  the conversation it was in the middle of, instead of starting blank. */
+const TRANSCRIPT_KEY = 'evergreen-ai-command-v1';
+const MAX_STORED_MESSAGES = 40;
+
+interface StoredTranscript {
+  model: ChatModel;
+  messages: Message[];
+}
+
+function loadTranscript(): StoredTranscript | null {
+  try {
+    const raw = localStorage.getItem(TRANSCRIPT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const messages: Message[] = Array.isArray(parsed?.messages)
+      ? parsed.messages.filter(
+          (m: any) =>
+            m &&
+            (m.role === 'user' || m.role === 'assistant') &&
+            typeof m.id === 'string' &&
+            typeof m.content === 'string'
+        )
+      : [];
+    return {
+      model: parsed?.model === 'groq' ? 'groq' : 'gemini',
+      messages,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
-  const [model, setModel] = useState<ChatModel>('gemini');
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [restored] = useState(loadTranscript);
+  const [model, setModel] = useState<ChatModel>(restored?.model ?? 'gemini');
+  const [messages, setMessages] = useState<Message[]>(restored?.messages ?? []);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        TRANSCRIPT_KEY,
+        JSON.stringify({ model, messages: messages.slice(-MAX_STORED_MESSAGES) })
+      );
+    } catch {
+      // Storage full or blocked by the browser — the chat still works in memory.
+    }
+  }, [messages, model]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
