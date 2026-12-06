@@ -171,6 +171,45 @@ export function formatExactSharePct(part: number, total: number): string {
 }
 
 export function computeCommercialBreakdown(report: SavedReport): CommercialBreakdownStats {
+  // When the report carries its canonical object, the card reads THAT — the
+  // same numbers the body was rendered from. Recomputing here is what let the
+  // card and the body disagree.
+  if (report.canonical) {
+    const c = report.canonical;
+    const b = (k: string) => c.buckets.find((x) => x.key === k) || { videos: 0, views: 0, channels: 0 };
+    const sp = b('sponsored_video');
+    const ar = b('ad_read');
+    const af = b('affiliate');
+    const dn = b('donation');
+    const cl = b('unsponsored');
+    return {
+      sponsoredCount: sp.videos,
+      sponsoredViews: sp.views,
+      adReadCount: ar.videos,
+      adReadViews: ar.views,
+      affiliateCount: af.videos,
+      affiliateViews: af.views,
+      donationCount: dn.videos,
+      donationViews: dn.views,
+      cleanCount: cl.videos,
+      cleanViews: cl.views,
+      cleanInMonetizedCount: c.cleanSplit.monetized.videos,
+      cleanInMonetizedViews: c.cleanSplit.monetized.views,
+      cleanInUntappedCount: c.cleanSplit.untapped.videos,
+      cleanInUntappedViews: c.cleanSplit.untapped.views,
+      cleanInMonetizedChannels: c.cleanSplit.monetized.channels,
+      cleanInUntappedChannels: c.cleanSplit.untapped.channels,
+      promoCount: 0,
+      promoViews: 0,
+      sponsorshipCount: sp.videos + ar.videos,
+      sponsorshipViews: sp.views + ar.views,
+      noLinksCount: cl.videos,
+      noLinksViews: cl.views,
+      totalVideos: c.totals.videos,
+      totalViews: c.totals.views,
+      totalChannels: c.totals.distinctChannels,
+    };
+  }
   if (report.id === BENCHMARK_AI_TOOLS_ID) {
     return {
       sponsoredCount: 67,
@@ -359,6 +398,26 @@ export interface MarketOverviewInsight {
 }
 
 export function deriveMarketOverviewInsight(report: SavedReport): MarketOverviewInsight {
+  // The card copy is authored once, in the canonical object, so the label and
+  // the figures cannot drift from the body.
+  if (report.canonical) {
+    const c = report.canonical;
+    return {
+      label: c.card.label,
+      headlineLines: [c.card.headline, ''],
+      heroValue: `${c.card.cleanVideos}/${c.card.totalVideos}`,
+      heroSubtitle: c.card.subhead,
+      signalPrecisionNote: c.card.precisionNote,
+      stat1Value: c.card.totalChannels.toLocaleString(),
+      stat1Label: 'channels audited',
+      stat2Value: formatCompactNumber(c.card.totalViews),
+      stat2Label: 'snapshot views',
+      takeaway: c.card.takeaway,
+      footerLine: c.card.footerDisclaimer,
+      oneLineCaption: c.card.headline,
+      isHistorical: c.scope.isHistorical,
+    };
+  }
   const stats = computeCommercialBreakdown(report);
   const disclaimer = buildApiFreshnessDisclaimer(report.createdAt);
   const isHistorical = isHistoricalSnapshot(report.createdAt);

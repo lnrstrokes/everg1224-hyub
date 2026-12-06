@@ -128,6 +128,11 @@ export interface SavedReport {
   markdown: string;
   leads: Lead[];
   mentions: Mention[];
+  /**
+   * The canonical report object this report was built from. When present, the
+   * card, executive summary and body all render from it — never recomputed.
+   */
+  canonical?: import('./report/canonical').CanonicalReport;
 }
 
 export interface ApiQueueItem {
