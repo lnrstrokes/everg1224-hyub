@@ -115,6 +115,23 @@ export function isBrandOwnedAiChannel(channelName = ''): boolean {
 
 const DONATION_DOMAIN_RX = /(?:buymeacoffee\.com|ko-fi\.com|patreon\.com|paypal\.me|gofundme\.com|buy me a coffee)/i;
 
+const HIGH_RISK_KEYWORDS = [
+  'scam',
+  'expose',
+  'critique',
+  'fake',
+  'warning',
+  'avoid',
+  'danger',
+  'accident'
+] as const;
+
+export function hasHighRiskKeyword(text: string): boolean {
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  return HIGH_RISK_KEYWORDS.some((kw) => lower.includes(kw));
+}
+
 const CLIENT_ARTIFACT_BLOCKLIST = new Set([
   'go', 'play', 'guide', 'click', 'watch', 'join', 'try', 'get', 'free', 'learn',
   'docs', 'blog', 'shop', 'store', 'tool', 'tools', 'app', 'course', 'courses',

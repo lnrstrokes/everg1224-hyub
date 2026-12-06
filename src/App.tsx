@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { hasHighRiskKeyword } from './utils/intelligence';
 import {
   TabType,
   Lead,
@@ -608,6 +609,7 @@ export default function App() {
             topVideoUrl: m.videoUrl,
             topVideoTitle: m.videoTitle,
             hasAdsOrMonetization: matchedLead.hasAdsOrMonetization ?? m.hasAdsOrMonetization,
+            isHighRisk: hasHighRiskKeyword(m.videoTitle || ''),
           }
         : {
             id: cid,
@@ -631,6 +633,7 @@ export default function App() {
             hasAdsOrMonetization: m.hasAdsOrMonetization,
             isUntappedEvergreen: m.isUntappedEvergreen,
             evergreenScore: m.evergreenScore,
+            isHighRisk: hasHighRiskKeyword(m.videoTitle || ''),
             topVideoId: m.videoId,
             topVideoTitle: m.videoTitle,
             topVideoUrl: m.videoUrl,
@@ -916,6 +919,7 @@ export default function App() {
         ? {
             ...row.matchedLead,
             hasAdsOrMonetization: row.segment !== 'no_detected_ads',
+            isHighRisk: hasHighRiskKeyword(row.topVideoTitle || ''),
           }
         : {
             id: row.channelId,
@@ -943,6 +947,7 @@ export default function App() {
             primaryType: row.adSpendVideos > 0 ? 'sponsored_video' : 'unsponsored',
             hasAdsOrMonetization: row.segment !== 'no_detected_ads',
             isUntappedEvergreen: row.untappedVideos > 0,
+            isHighRisk: hasHighRiskKeyword(row.topVideoTitle || ''),
             topVideoTitle: row.topVideoTitle,
             topVideoUrl: row.topUntappedVideoUrl || row.topVideoUrl,
           }

@@ -78,6 +78,8 @@ export interface Lead {
   commentDraft?: string;
   source?: string;
   dynamicScore?: number;
+  /** Flag set when video title/description contains high-risk sentiment keywords (scam, expose, critique, fake, warning, avoid, danger, accident) */
+  isHighRisk: boolean;
   /** Last three uploads, measured. Advisory signal — never a filter. */
   lastThree?: LastThreeUploads;
   scoreBreakdown?: {
