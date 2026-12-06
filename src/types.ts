@@ -62,6 +62,16 @@ export interface Lead {
   accessibility: 'Email Found' | 'No Email';
   email: string | null;
   emailConfidence: string | null;
+  /** Source where email was discovered. */
+  contactSource?: 'channel_description' | 'website' | 'manual' | 'WhatsApp' | 'none';
+  /** When the lead was last contacted (UTC ISO). */
+  lastContactedAt?: string;
+  /** How many times this lead has been contacted (first emails only). */
+  contactCount?: number;
+  /** Public phone number (for WhatsApp outreach). */
+  phone?: string;
+  /** WhatsApp contact link (generated from phone). */
+  whatsappLink?: string;
   score: number;
   niche: string;
   verifiedMentions: number;

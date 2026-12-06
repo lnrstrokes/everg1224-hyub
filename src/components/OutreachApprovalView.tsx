@@ -48,6 +48,53 @@ function fmt(n: number): string {
   return String(n);
 }
 
+/** Validates an email address format. */
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+}
+
+/** Returns human-readable reasons why a lead is not queued. */
+function whyNotQueued(lead: CleanLead, email: string, sentToday: number, dailyCap: number): string[] {
+  const reasons: string[] = [];
+  const trimmed = email.trim();
+  if (!trimmed) {
+    reasons.push('No email address');
+  } else if (!isValidEmail(trimmed)) {
+    reasons.push('Invalid email format');
+  }
+  if (lead.alreadyQueued) {
+    reasons.push('Already in queue');
+  }
+  if (sentToday >= dailyCap) {
+    reasons.push('Daily limit reached');
+  }
+  return reasons;
+}
+
+/** Content guards for email drafts - block financial/legal wording. */
+function hasBlockedContent(text: string): boolean {
+  const lower = text.toLowerCase();
+  const blocked = ['$', 'cpm', 'budget', 'unsponsored'];
+  return blocked.some((kw) => lower.includes(kw));
+}
+
+/** Strips blocked words from draft text, replacing with [filtered]. */
+function stripBlockedContent(text: string): string {
+  const lower = text.toLowerCase();
+  let result = text;
+  const replacements: [string, string][] = [
+    ['$', '[amount]'],
+    ['cpm', '[CPM]'],
+    ['budget', '[budget]'],
+    ['unsponsored', '[unsponsored]'],
+  ];
+  for (const [find, replace] of replacements) {
+    const regex = new RegExp(find, 'gi');
+    result = result.replace(regex, replace);
+  }
+  return result;
+}
+
 export const OutreachApprovalView: React.FC<OutreachApprovalViewProps> = ({ onNotify }) => {
   const [leads, setLeads] = useState<CleanLead[]>([]);
   const [queue, setQueue] = useState<QueueRow[]>([]);
@@ -246,6 +293,9 @@ export const OutreachApprovalView: React.FC<OutreachApprovalViewProps> = ({ onNo
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                     <CheckCircle className="w-2.5 h-2.5" /> Verified Actionable
                   </span>
+                  {whyNotQueued(lead, emails[lead.channelId] || '', sentToday, dailyCap).map((r, i) => (
+                    <span key={i} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[8px] font-semibold bg-slate-800 text-slate-300 border border-slate-700 text-xs">{r}</span>
+                  ))}
                 </div>
                 <div className="text-[11px] text-slate-400 mt-1 font-mono tabular-nums">
                   {fmt(lead.subscribers)} subs · {fmt(lead.lastThreeTotalViews)} views (last 3) · {lead.consistency}
