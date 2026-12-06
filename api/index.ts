@@ -2595,7 +2595,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
   let manualVerifyCount = 0;
   const filteredTokenCounts = new Map<string, number>();
 
-  const sanitizedMentions = mentions.map((m: any) => {
+  const sanitizedBase = mentions.map((m: any) => {
     const rawType = m.type || (m.hasAdsOrMonetization ? 'sponsored_video' : 'unsponsored');
     let signal =
       rawType === 'product_placement' || rawType === 'co_branding' ? 'sponsored_video' : rawType;
@@ -2680,6 +2680,49 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
     };
   });
 
+  // A stored daily average that disagrees with the row's own views ÷ days is a
+  // defect that makes the report contradict itself (97,668 views over 182 days
+  // cannot be 637/day). Recompute it from the row and log the correction.
+  const velocityCorrections: string[] = [];
+  const sanitizedMentions = sanitizedBase.map((m: any) => {
+    const days = Number(m.daysSincePublished || 0);
+    const views = Number(m.viewCount || 0);
+    if (!(days > 0) || !(views > 0)) return m;
+    const expected = Math.max(1, Math.round(views / days));
+    const stored = Number(m.dailyViews || 0);
+    if (stored > 0 && Math.abs(stored - expected) <= Math.max(1, Math.round(expected * 0.02))) {
+      return m;
+    }
+    velocityCorrections.push(
+      `Recomputed Avg Daily Views (Lifetime) for ${m.channelName} (${m.videoId}) from ${
+        stored > 0 ? stored.toLocaleString() : 'n/a'
+      } to ${expected.toLocaleString()}/day: ${views.toLocaleString()} Snapshot Views ÷ ${days} days.`
+    );
+    return { ...m, dailyViews: expected };
+  });
+
+  // One channel with two different uploads at the identical view count is not
+  // one traceable row. Flag it rather than pick a winner.
+  const duplicateViewRows: string[] = [];
+  const channelViewIndex = new Map<string, Set<string>>();
+  for (const m of sanitizedMentions) {
+    const views = Number(m.viewCount || 0);
+    if (!views || !m.videoId) continue;
+    const key = `${String(m.channelName || '').trim().toLowerCase()}|${views}`;
+    if (!channelViewIndex.has(key)) channelViewIndex.set(key, new Set());
+    channelViewIndex.get(key)!.add(String(m.videoId));
+  }
+  for (const [key, ids] of channelViewIndex.entries()) {
+    if (ids.size > 1) {
+      const sep = key.lastIndexOf('|');
+      duplicateViewRows.push(
+        `Duplicate row: ${key.slice(0, sep)} has ${ids.size} video IDs (${Array.from(ids).join(
+          ', '
+        )}) at the same ${Number(key.slice(sep + 1)).toLocaleString()} Snapshot Views. Confirm which upload this row refers to before citing it.`
+      );
+    }
+  }
+
   const filteredBreakdown = Array.from(filteredTokenCounts.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6)
@@ -2696,7 +2739,12 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
         } videos). Precision: not yet manually audited (spot-check 20 detections before external send).`
       : `0 raw external brand detections audited across ${sanitizedMentions.length} videos. Precision: not yet manually audited.`;
 
-  const qaNotes = Array.from(new Set(sanitizedMentions.map((m: any) => m.qaNote).filter(Boolean)));
+  const qaNotes = Array.from(
+    new Set([
+      ...sanitizedMentions.map((m: any) => m.qaNote).filter(Boolean),
+      ...velocityCorrections,
+    ])
+  );
   const sponsoredVideos = sanitizedMentions.filter((m: any) => m.signal === 'sponsored_video');
   const adReadVideos = sanitizedMentions.filter((m: any) => m.signal === 'ad_read');
   const affiliateVideos = sanitizedMentions.filter((m: any) => m.signal === 'affiliate');
@@ -2907,6 +2955,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       `Thin sample: only ${sanitizedMentions.length} videos were analysed. Percentages and averages are indicative only and should not be extrapolated.`
     );
   }
+  for (const dup of duplicateViewRows) dataGaps.push(dup);
   if (dataGaps.length === 0) {
     dataGaps.push('No material data gaps detected in this snapshot.');
   }
@@ -3004,6 +3053,7 @@ ${dataGaps.map((g) => `- ${g}`).join('\n')}
 **Metric definitions.**
 - **Snapshot Views** = \`statistics.viewCount\` at capture time. Not lifetime-normalised.
 - **Avg Daily Views (Lifetime)** = Snapshot Views ÷ days since publication. A lifetime average, not a current rate.
+- **Velocity reconciliation** = Avg Daily Views (Lifetime) is recomputed from this snapshot's own views ÷ days. A stored daily figure that disagrees by more than 2% is replaced and logged in the QA log, so a row can never show a velocity its own numbers contradict.
 - **Monetized Channel** = channel with ≥1 commercial signal (\`sponsored_video\`, \`ad_read\`, \`affiliate\`) detected across any audited video in this snapshot.
 - **Untapped Channel** = channel with zero commercial signals detected in this snapshot. This is not evidence that the channel has never run a sponsorship — it can be untapped here and monetized in another snapshot.
 - **Clean Video** = no commercial signal detected in title, description, or top comments. Text-only scan; visual/verbal placements are not detected.
