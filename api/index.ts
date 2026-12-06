@@ -1179,6 +1179,17 @@ app.get('/api/health', (_req, res) => {
     timestamp: new Date().toISOString(),
     commit: (process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 7) || 'unknown',
     storage: { backend: diag.backend, kvConfigured: diag.kvConfigured },
+    // Which variables this deployment can see, by name only — never values.
+    // Distinguishes "deployment predates the variables" from "the variables
+    // belong to another project / are not attached to this one".
+    envPresent: {
+      KV_REST_API_URL: Boolean((process.env.KV_REST_API_URL || '').trim()),
+      KV_REST_API_TOKEN: Boolean((process.env.KV_REST_API_TOKEN || '').trim()),
+      UPSTASH_REDIS_REST_URL: Boolean((process.env.UPSTASH_REDIS_REST_URL || '').trim()),
+      REDIS_URL: Boolean((process.env.REDIS_URL || '').trim()),
+      ADMIN_PASSWORD: Boolean((process.env.ADMIN_PASSWORD || '').trim()),
+      SETTINGS_ENCRYPTION_KEY: Boolean((process.env.SETTINGS_ENCRYPTION_KEY || '').trim()),
+    },
   });
 });
 
