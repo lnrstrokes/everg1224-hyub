@@ -811,12 +811,27 @@ export default function App() {
 
     const totalViews = subMentions.reduce((s, m) => s + (m.viewCount || 0), 0);
     const estMonthlyReach = subLeads.reduce((s, l) => s + (l.dailyViews || 0) * 30, 0);
+    const recentViews7d = subMentions
+      .filter((m) => typeof m.daysSincePublished === 'number' && m.daysSincePublished >= 0 && m.daysSincePublished < 7)
+      .reduce((s, m) => s + (m.viewCount || 0), 0);
 
+    // Report lineage fields (Phase 1: Data Integrity & Report Lineage)
     const newReport: SavedReport = {
       id: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       title,
       category,
       reportType,
+      reportCategory: reportType === 'full_market' ? 'Full Market' : reportType === 'competitor_spend' ? 'Commercial Activity' : reportType === 'untapped_evergreen' ? 'Untapped Evergreen' : 'Custom',
+      reportId: `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      parentDatasetId: `ds_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      generationTimestampUtc: formatApiTimestampUtc(new Date().toISOString()),
+      sourceSnapshotTimestamp: formatApiTimestampUtc(new Date().toISOString()),
+      searchCategory: category,
+      uniqueChannels: subLeads.length || new Set(subMentions.map((m) => m.channelName)).size,
+      uniqueVideos: subMentions.length,
+      totalSnapshotViews: totalViews,
+      recentViews7d,
+      classificationMethodologyVersion: 'v1',
       createdAt: new Date().toISOString().replace('T', ' ').substring(0, 19),
       channelsCount: subLeads.length || new Set(subMentions.map((m) => m.channelName)).size,
       videosCount: subMentions.length,

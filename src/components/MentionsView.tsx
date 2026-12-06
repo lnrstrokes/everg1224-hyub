@@ -210,6 +210,17 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
         <div className="px-4 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs sm:text-sm font-semibold shrink-0">
           {mentionsCount} Total Videos
         </div>
+
+        <div className="mt-3 p-3 rounded-xl bg-slate-950/80 border border-slate-800/60 text-xs font-bold text-slate-400 uppercase tracking-wider">
+          <div className="flex flex-wrap gap-2">
+            <span className="bg-blue-500/15 text-blue-300 border border-blue-500/30 px-2 py-1 rounded">OBSERVED: {mentions.filter((m) => m.evidenceStatus === 'OBSERVED').length}</span>
+            <span className="bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-1 rounded">INFERRED: {mentions.filter((m) => m.evidenceStatus === 'INFERRED').length}</span>
+            <span className="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-1 rounded">VERIFIED: {mentions.filter((m) => m.evidenceStatus === 'VERIFIED').length}</span>
+            <span className="bg-slate-500/15 text-slate-300 border border-slate-500/30 px-2 py-1 rounded">UNKNOWN: {mentions.filter((m) => m.evidenceStatus === 'UNKNOWN').length}</span>
+            <span className="bg-rose-500/15 text-rose-300 border border-rose-500/30 px-2 py-1 rounded">NOT DETECTED: {mentions.filter((m) => m.evidenceStatus === 'NOT DETECTED').length}</span>
+          </div>
+          <div className="mt-2 pt-2 border-t border-slate-800/60"><strong>Auto-detected:</strong> {mentions.filter((m) => m.evidenceStatus && m.evidenceStatus !== 'VERIFIED').length} | <strong>Manually verified:</strong> {mentions.filter((m) => m.evidenceStatus === 'VERIFIED').length}</div>
+        </div>
       </div>
 
       {/* Mode Quick Switch + View Toggle + Filters */}
@@ -621,6 +632,11 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                             }`}
                           >
                             {typeLabel}
+                          {m.evidenceStatus && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[9px] font-bold border bg-blue-500/15 text-blue-300 border-blue-500/30">
+                              {m.evidenceStatus}
+                            </span>
+                          )}
                           </span>
                           {m.hasExplicitTimestamp && m.timestampSeconds > 0 && (
                             <a

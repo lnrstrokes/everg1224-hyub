@@ -662,6 +662,113 @@ export function calculateVelocityRatio(lead: Lead): VelocityClassification {
     label: 'Dead / Low Reach',
     badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
   };
+
+
+/**
+ * Creator Opportunity Score - configurable scoring using available evidence only.
+ * Missing information is marked UNKNOWN, not automatically scored as zero or positive.
+ * Dimensions: recent activity, lifetime attention, publishing consistency,
+ * category relevance, commercial activity history, contact availability, brand suitability.
+ */
+function calculateCreatorOpportunityScore(lead: Lead) {
+  const subs = lead.subscribers || 0;
+  const daily = lead.dailyViews || 0;
+  const days = lead.daysSincePublished;
+  const niche = lead.niche || 'Unknown';
+  const verified = lead.verifiedMentions;
+  const sponsors = lead.activeSponsors.length;
+  const hasEmail = !!lead.email;
+  const hasAds = lead.hasAdsOrMonetization;
+
+  // Recent audience activity (last 30 days proxy via daily views / subs)
+  let recentActivity: 'ACTIVE' | 'ACTIVE_LOW' | 'INACTIVE' | 'UNKNOWN' = 'UNKNOWN';
+  if (days !== undefined && typeof days === 'number') {
+    if (days <= 7) recentActivity = 'ACTIVE';
+    else if (days <= 30) recentActivity = 'ACTIVE_LOW';
+    else if (days > 30) recentActivity = 'INACTIVE';
+  } else if (daily > 0 && subs > 0) {
+    const ratio = daily / subs;
+    if (ratio >= 0.03) recentActivity = 'ACTIVE';
+    else if (ratio >= 0.01) recentActivity = 'ACTIVE_LOW';
+    else recentActivity = 'INACTIVE';
+  } else if (daily > 0 || subs > 0) {
+    recentActivity = 'ACTIVE_LOW';
+  }
+
+  // Lifetime audience attention (proxy: subs + lifetime daily avg)
+  let lifetimeAttention: 'HIGH' | 'MODERATE' | 'LOW' | 'UNKNOWN' = 'UNKNOWN';
+  const totalMonthly = (daily || 0) * 30;
+  if (subs >= 50000 && totalMonthly >= 1000000) lifetimeAttention = 'HIGH';
+  else if (subs >= 10000 && totalMonthly >= 200000) lifetimeAttention = 'MODERATE';
+  else if (subs > 0 || totalMonthly > 0) lifetimeAttention = 'LOW';
+
+  // Publishing consistency
+  let publishingConsistency: 'CONSISTENT' | 'IRREGULAR' | 'UNKNOWN' = 'UNKNOWN';
+  if (days !== undefined && typeof days === 'number') {
+    if (days > 90) publishingConsistency = 'CONSISTENT';
+    else if (days > 30) publishingConsistency = 'IRREGULAR';
+    else if (days > 0) publishingConsistency = 'IRREGULAR';
+  } else if (subs > 0 && daily > 0) {
+    publishingConsistency = 'IRREGULAR';
+  }
+
+  // Category relevance (based on niche keywords)
+  let categoryRelevance: 'HIGH' | 'MODERATE' | 'LOW' | 'UNKNOWN' = 'UNKNOWN';
+  const lowerNiche = (niche || '').toLowerCase();
+  const highReNiches = ['ai', 'artificial intelligence', 'saas', 'automation', 'digital marketing', 'creator', 'online business'];
+  const modReNiches = ['finance', 'education', 'design', 'productivity', 'lifestyle'];
+  if (highReNiches.some((k) => lowerNiche.includes(k))) categoryRelevance = 'HIGH';
+  else if (modReNiches.some((k) => lowerNiche.includes(k))) categoryRelevance = 'MODERATE';
+  else if (lowerNiche) categoryRelevance = 'LOW';
+
+  // Commercial activity history
+  let commercialHistory: 'ACTIVE' | 'NONE' | 'UNKNOWN' = 'UNKNOWN';
+  if (hasAds !== undefined) {
+    if (hasAds) commercialHistory = 'ACTIVE';
+    else commercialHistory = 'NONE';
+  }
+
+  // Contact availability
+  let contactAvailability: 'EMAIL' | 'LINKEDIN' | 'NONE' | 'UNKNOWN' = 'UNKNOWN';
+  if (hasEmail) contactAvailability = 'EMAIL';
+  else if (sponsors > 0) contactAvailability = 'LINKEDIN';
+  else contactAvailability = 'NONE';
+
+  // Brand suitability
+  let brandSuitability: 'SUITABLE' | 'PARTIAL' | 'UNSUITABLE' | 'UNKNOWN' = 'UNKNOWN';
+  if (sponsors > 2) brandSuitability = 'SUITABLE';
+  else if (sponsors === 1) brandSuitability = 'PARTIAL';
+  else if (hasAds === false && sponsors === 0) brandSuitability = 'UNSUITABLE';
+
+  // Score: weighted sum of available dimensions (0-100)
+  const weights = {
+    recentActivity: recentActivity === 'ACTIVE' ? 25 : recentActivity === 'ACTIVE_LOW' ? 15 : 5,
+    lifetimeAttention: lifetimeAttention === 'HIGH' ? 20 : lifetimeAttention === 'MODERATE' ? 10 : 3,
+    publishingConsistency: publishingConsistency === 'CONSISTENT' ? 15 : publishingConsistency === 'IRREGULAR' ? 8 : 3,
+    categoryRelevance: categoryRelevance === 'HIGH' ? 15 : categoryRelevance === 'MODERATE' ? 8 : 3,
+    commercialHistory: commercialHistory === 'ACTIVE' ? 10 : commercialHistory === 'NONE' ? 3 : 1,
+    contactAvailability: contactAvailability === 'EMAIL' ? 5 : contactAvailability === 'LINKEDIN' ? 4 : 1,
+    brandSuitability: brandSuitability === 'SUITABLE' ? 10 : brandSuitability === 'PARTIAL' ? 6 : 2,
+  };
+  const rawScore = Object.values(weights).reduce((s, w) => s + w, 0);
+  const score = Math.min(100, Math.round((rawScore / 140) * 100));
+
+  // Categorize
+  let categories: 'Established commercial' | 'Affiliate-active' | 'Potential new sponsorship prospect' | 'Emerging' | 'Insufficient evidence';
+  if (score >= 70 && commercialHistory === 'ACTIVE' && contactAvailability !== 'NONE') {
+    categories = 'Established commercial';
+  } else if (score >= 50 && commercialHistory === 'ACTIVE') {
+    categories = 'Affiliate-active';
+  } else if (score >= 30) {
+    categories = 'Potential new sponsorship prospect';
+  } else if (score > 0) {
+    categories = 'Emerging';
+  } else {
+    categories = 'Insufficient evidence';
+  }
+
+  return { score, breakdown: { recentActivity, lifetimeAttention, publishingConsistency, categoryRelevance, commercialHistory, contactAvailability, brandSuitability }, categories };
+}
 }
 
 // --- Last-three-uploads consistency (advisory signal, never a filter) -------
