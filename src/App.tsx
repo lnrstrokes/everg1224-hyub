@@ -92,6 +92,16 @@ export default function App() {
   const [isSearching, setIsSearching] = useState(false);
   const [lastQuery, setLastQuery] = useState('');
   const [lastSource, setLastSource] = useState('');
+  // The exact search configuration behind the current session pool, so reports can
+  // disclose the order/region/date window they were built from (or say they were
+  // not supplied). Without it a "top 50" slice is not reproducible.
+  const [lastSearchConfig, setLastSearchConfig] = useState<{
+    query: string;
+    order: string;
+    regionCode: string;
+    dateWindow: DateWindow;
+    maxResults: number;
+  } | null>(null);
   const [lastWarning, setLastWarning] = useState<string | undefined>(undefined);
   const [nextPageToken, setNextPageToken] = useState('');
   const [funnelStage, setFunnelStage] = useState(1);
@@ -407,6 +417,13 @@ export default function App() {
       setLastQuery(params.query);
       setLastSource(data.source || 'YouTube API');
       setLastWarning(data.warning);
+      setLastSearchConfig({
+        query: params.query,
+        order: params.order,
+        regionCode: params.regionCode,
+        dateWindow: params.dateWindow || 'all',
+        maxResults: params.maxResults,
+      });
       setNextPageToken(data.nextPageToken || '');
       setFunnelStage(2);
       setQuotas((q) => ({
@@ -745,6 +762,9 @@ export default function App() {
     const capturedAtUtc = formatApiTimestampUtc(capturedAtIso);
 
     let markdown = '';
+    // The endpoint returns the sanitized records it counted. Using them keeps the
+    // saved report, its cards, and its markdown on the same numbers.
+    let serverMentions: Mention[] | null = null;
     try {
       const { data } = await apiFetchJson('/api/reports/generate', {
         method: 'POST',
@@ -754,10 +774,14 @@ export default function App() {
           capturedAtUtc,
           leads: subLeads.length > 0 ? subLeads : leads.slice(0, 20),
           mentions: subMentions,
+          searchConfig: lastSearchConfig,
         }),
       });
       if (data.success && data.reportMarkdown) {
         markdown = data.reportMarkdown;
+      }
+      if (Array.isArray(data.mentions) && data.mentions.length > 0) {
+        serverMentions = data.mentions as Mention[];
       }
     } catch {
       // fallback below
@@ -785,7 +809,7 @@ export default function App() {
       estMonthlyReach,
       markdown,
       leads: subLeads,
-      mentions: subMentions,
+      mentions: serverMentions || subMentions,
     };
 
     setSavedReports((prev) => [newReport, ...prev]);

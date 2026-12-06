@@ -45,6 +45,9 @@ export interface CommercialBreakdownStats {
   cleanInMonetizedViews: number;
   cleanInUntappedCount: number;
   cleanInUntappedViews: number;
+  /** Unique channels behind the clean videos, so "12 monetized" is never read as 12 channels. */
+  cleanInMonetizedChannels: number;
+  cleanInUntappedChannels: number;
   promoCount: number;
   promoViews: number;
   // Backward-compatible aggregate aliases for any callers
@@ -131,7 +134,7 @@ export const BENCHMARK_AI_TOOLS_REPORT: SavedReport = {
 
 ## 3. Top Brands & Sanitization Precision
 - Domain prefixes stripped (\`get-ryze\` → \`Ryze\`, \`clickhubspot\` → \`HubSpot\`), parsing artifacts (\`Go\`, \`Play\`, \`Guide\`, non-IBM \`Ibm\`, \`antihost\`) removed, and self-promotions excluded.
-- Single common words tagged \`[Needs Manual Verification]\` until human QA.
+- Single common words are filtered as parsing artifacts and never counted as brands.
 
 ## 4. Clean Video Spotlight
 - Zero Clean Videos appeared in this saturated AI keyword slice. ${TEXT_ONLY_CLEAN_DISCLAIMER}
@@ -183,6 +186,8 @@ export function computeCommercialBreakdown(report: SavedReport): CommercialBreak
       cleanInMonetizedViews: 0,
       cleanInUntappedCount: 0,
       cleanInUntappedViews: 0,
+      cleanInMonetizedChannels: 0,
+      cleanInUntappedChannels: 0,
       promoCount: 0,
       promoViews: 0,
       sponsorshipCount: 67,
@@ -196,17 +201,17 @@ export function computeCommercialBreakdown(report: SavedReport): CommercialBreak
   }
 
   const mentions = report.mentions || [];
+  // Channel-level monetization is derived from the same mentions this card shows.
+  // A lead-level fallback would keep a channel "monetized" on evidence the card
+  // does not display, which is exactly how the headline stopped agreeing with
+  // the body.
+  const channelKeyOf = (m: Mention) =>
+    String(m.channelId || m.channelName || '').trim().toLowerCase();
   const monetizedChannelKeys = new Set<string>();
   for (const m of mentions) {
     if (isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)) {
       if (m.channelId) monetizedChannelKeys.add(`id:${m.channelId}`);
       if (m.channelName) monetizedChannelKeys.add(`name:${m.channelName.trim().toLowerCase()}`);
-    }
-  }
-  for (const l of report.leads || []) {
-    if (l.hasAdsOrMonetization && (l.verifiedMentions || 0) > 0) {
-      if (l.id) monetizedChannelKeys.add(`id:${l.id}`);
-      if (l.channelName) monetizedChannelKeys.add(`name:${l.channelName.trim().toLowerCase()}`);
     }
   }
 
@@ -227,6 +232,9 @@ export function computeCommercialBreakdown(report: SavedReport): CommercialBreak
   let promoCount = 0;
   let promoViews = 0;
 
+  const cleanInMonetizedChannelKeys = new Set<string>();
+  const cleanInUntappedChannelKeys = new Set<string>();
+
   for (const m of mentions) {
     const views = m.viewCount || 0;
     const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
@@ -239,9 +247,11 @@ export function computeCommercialBreakdown(report: SavedReport): CommercialBreak
       if (inMonetized) {
         cleanInMonetizedCount += 1;
         cleanInMonetizedViews += views;
+        cleanInMonetizedChannelKeys.add(channelKeyOf(m));
       } else {
         cleanInUntappedCount += 1;
         cleanInUntappedViews += views;
+        cleanInUntappedChannelKeys.add(channelKeyOf(m));
       }
     } else if (signal === 'donation') {
       donationCount += 1;
@@ -281,6 +291,8 @@ export function computeCommercialBreakdown(report: SavedReport): CommercialBreak
     cleanInMonetizedViews,
     cleanInUntappedCount,
     cleanInUntappedViews,
+    cleanInMonetizedChannels: cleanInMonetizedChannelKeys.size,
+    cleanInUntappedChannels: cleanInUntappedChannelKeys.size,
     promoCount,
     promoViews,
     sponsorshipCount,
@@ -377,6 +389,9 @@ export function deriveMarketOverviewInsight(report: SavedReport): MarketOverview
   const commPct = stats.totalVideos > 0 ? Math.round((commercialCount / stats.totalVideos) * 100) : 0;
   const cleanPct = stats.totalVideos > 0 ? Math.round((stats.cleanCount / stats.totalVideos) * 100) : 0;
   const viewsFormatted = formatCompactNumber(stats.totalViews);
+  // "12 monetized ch" read as twelve monetized channels. Name the unit and the
+  // real channel count so the card cannot be read as a 12-channel list.
+  const channelWord = (n: number) => `${n} channel${n === 1 ? '' : 's'}`;
 
   if (commPct === 100 && stats.totalVideos > 0) {
     return {
@@ -403,7 +418,9 @@ export function deriveMarketOverviewInsight(report: SavedReport): MarketOverview
       label: `${topicUpper} · CROSS-NICHE ARBITRAGE AUDIT`,
       headlineLines: [`${stats.cleanCount} of ${stats.totalVideos} ${topicShort}`, 'videos showed zero text signals.'],
       heroValue: `${stats.cleanCount}/${stats.totalVideos}`,
-      heroSubtitle: `clean videos (${stats.cleanInMonetizedCount} monetized ch · ${stats.cleanInUntappedCount} untapped ch)`,
+      heroSubtitle: `clean videos (${stats.cleanInMonetizedCount} on ${channelWord(
+        stats.cleanInMonetizedChannels
+      )} · ${stats.cleanInUntappedCount} on ${channelWord(stats.cleanInUntappedChannels)})`,
       signalPrecisionNote: `Clean Videos: ${stats.cleanCount} · Commercial Signals: ${commercialCount} · Visual/verbal ads not scanned`,
       stat1Value: stats.totalChannels.toLocaleString(),
       stat1Label: 'channels audited',
@@ -430,12 +447,14 @@ export function deriveMarketOverviewInsight(report: SavedReport): MarketOverview
     stat2Label: 'snapshot views',
     takeaway:
       stats.cleanCount > 0
-        ? `${stats.cleanCount} clean videos: ${stats.cleanInMonetizedCount} in monetized ch, ${stats.cleanInUntappedCount} on untapped ch.`
+        ? `${stats.cleanCount} clean videos: ${stats.cleanInMonetizedCount} on ${channelWord(
+            stats.cleanInMonetizedChannels
+          )}, ${stats.cleanInUntappedCount} on ${channelWord(stats.cleanInUntappedChannels)}.`
         : 'Commercial activity audited across scanned creators.',
     footerLine: disclaimer,
-    oneLineCaption: `${commercialCount} of ${stats.totalVideos} ${topicShort} videos across ${stats.totalChannels.toLocaleString()} channels (${viewsFormatted} snapshot views) carried commercial signals while ${stats.cleanCount} clean videos (${stats.cleanInUntappedCount} on fully untapped channels) showed none (${formatApiTimestampUtc(
-      report.createdAt
-    )}).`,
+          oneLineCaption: `${commercialCount} of ${stats.totalVideos} ${topicShort} videos across ${stats.totalChannels.toLocaleString()} channels (${viewsFormatted} snapshot views) carried commercial signals while ${stats.cleanCount} clean videos (${stats.cleanInMonetizedCount} on monetized channels and ${stats.cleanInUntappedCount} on fully untapped channels) showed none (${formatApiTimestampUtc(
+        report.createdAt
+      )}).`,
     isHistorical,
   };
 }

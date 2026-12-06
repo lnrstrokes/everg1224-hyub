@@ -427,7 +427,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             onChange={(e) => setReportType(e.target.value as any)}
             className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
           >
-            <option value="full_market">Full Market Briefing</option>
+            <option value="full_market">Full Market Briefing (top-N SERP slice)</option>
             <option value="untapped_evergreen">Clean Videos (Monetized &amp; Untapped Channels)</option>
             <option value="competitor_spend">Competitor Commercial Activity Audit</option>
           </select>

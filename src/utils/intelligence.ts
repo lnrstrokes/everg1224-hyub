@@ -147,6 +147,10 @@ const CLIENT_COMMON_SINGLE_WORDS = new Set([
   'master', 'mentor', 'coach', 'tutor', 'buddy', 'ally', 'partner',
 ]);
 
+const CLIENT_NO_AFFILIATE_PROGRAM_BRANDS = new Set([
+  'chatgpt', 'midjourney', 'notebooklm', 'notebook lm', 'notebook',
+]);
+
 const BRAND_NORMALIZATION_MAP: Record<string, string> = {
   'get-ryze': 'Ryze',
   'getryze': 'Ryze',
@@ -283,6 +287,38 @@ export function sanitizeBrandLabel(
     };
   }
 
+  // Creator-owned products read like sponsors but are self-promotion.
+  if (alphaOnly === 'buybackyourtime' || lower === 'buybackyourtime') {
+    return {
+      label: 'Self-Promotion (Excluded)',
+      isExternalBrand: false,
+      isSelfPromotion: true,
+      needsManualVerification: false,
+      qaReason: `Excluded self-promotion "${trimmed}" (creator-owned product)`,
+    };
+  }
+
+  // No affiliate program: an affiliate-class detection is a plain mention, not a
+  // placement. Mirrors the report generator so a card can never disagree with it.
+  if (CLIENT_NO_AFFILIATE_PROGRAM_BRANDS.has(lower)) {
+    if (mentionType === 'affiliate') {
+      return {
+        label: 'Unattributed Commercial Signal',
+        isExternalBrand: false,
+        isSelfPromotion: false,
+        needsManualVerification: false,
+        qaReason: `Filtered "${trimmed}" from affiliate detections (no affiliate program)`,
+      };
+    }
+    return {
+      label: `${trimmed} [Needs Manual Verification]`,
+      isExternalBrand: true,
+      isSelfPromotion: false,
+      needsManualVerification: true,
+      qaReason: `Flagged "${trimmed}" [Needs Manual Verification] (no affiliate program)`,
+    };
+  }
+
   if (lower === 'chatgpt' || lower === 'chatgpt.com') {
     if (mentionType === 'affiliate') {
       return {
@@ -323,14 +359,16 @@ export function sanitizeBrandLabel(
     };
   }
 
+  // A single common word is a parsing artifact, not a brand: filter it outright
+  // so common-word artifacts never reach a card as a sponsor.
   const isSingleWord = !/\s/.test(trimmed);
   if (isSingleWord && CLIENT_COMMON_SINGLE_WORDS.has(lower)) {
     return {
-      label: `${trimmed} [Needs Manual Verification]`,
-      isExternalBrand: true,
+      label: 'Unattributed Commercial Signal',
+      isExternalBrand: false,
       isSelfPromotion: false,
-      needsManualVerification: true,
-      qaReason: `Flagged single common word "${trimmed}" with [Needs Manual Verification]`,
+      needsManualVerification: false,
+      qaReason: `Filtered common-word detection "${trimmed}" (not a verifiable brand)`,
     };
   }
 

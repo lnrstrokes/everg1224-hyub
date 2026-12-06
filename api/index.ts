@@ -456,6 +456,23 @@ const KNOWN_SHORT_BRANDS = new Set([
   'ibm', 'hp', 'lg', 'aws', 'sap', 'wix', 'amd', 'arm', 'dji', 'obs', 'n8n', 'arc', 'hey',
 ]);
 
+// Creator shops and gear-list networks. An Amazon/gear list in a description is a
+// creator's camera kit, not a paid placement. Counting it as one is how common-word
+// artifacts ("Open", "Fellow", "Developers") entered the brand table as sponsors.
+const GEAR_AFFILIATE_DOMAINS = ['amzn.to', 'amazon.', 'geni.us', 'shareasale.com'];
+
+// Brands with no affiliate/sponsorship program. A bare link or mention of one of
+// these is a creator showing their own tool, not evidence of a paid placement.
+const NO_AFFILIATE_PROGRAM_BRANDS = new Set([
+  'chatgpt', 'midjourney', 'notebooklm', 'notebook lm', 'notebook',
+]);
+
+// Creator-owned products (books, courses) that read like a third-party sponsor.
+// Keyed by the alphanumeric-only form used by sanitizeDetectedBrand.
+const CREATOR_OWNED_PRODUCT_BRANDS: Record<string, string> = {
+  buybackyourtime: "Dan Martell's own book (buybackyourtime.com)",
+};
+
 const SERVER_BRAND_OWNED_CHANNELS = [
   /\bcluely\b/i,
   /\btestmu\b/i,
@@ -593,21 +610,33 @@ function sanitizeDetectedBrand(
     };
   }
 
-  // E6: ChatGPT has no affiliate program; filter from affiliate clusters and flag ambiguous mentions
-  if (lower === 'chatgpt') {
+  // A creator promoting their own book/course is self-promotion, never a sponsor.
+  const ownedProduct = CREATOR_OWNED_PRODUCT_BRANDS[alphaOnly] || CREATOR_OWNED_PRODUCT_BRANDS[lower];
+  if (ownedProduct) {
+    return {
+      brand: 'Self-Promotion (Excluded)',
+      isSelfPromotion: true,
+      needsManualVerification: false,
+      qaNote: `Excluded self-promotion "${cleaned}" (${ownedProduct})`,
+    };
+  }
+
+  // Brands with no affiliate program: a bare link/mention is not a paid placement.
+  // Counting one is how a plain mention becomes a phantom "sponsor" in the headline.
+  if (NO_AFFILIATE_PROGRAM_BRANDS.has(lower)) {
     if (options.isAffiliateUrl) {
       return {
         brand: '',
         isSelfPromotion: false,
         needsManualVerification: false,
-        qaNote: 'Filtered "Chatgpt" from affiliate detections (ChatGPT has no affiliate program)',
+        qaNote: `Filtered "${cleaned}" from affiliate detections (no affiliate program)`,
       };
     }
     return {
-      brand: 'Chatgpt [Needs Manual Verification]',
+      brand: `${cleaned} [Needs Manual Verification]`,
       isSelfPromotion: false,
       needsManualVerification: true,
-      qaNote: 'Flagged "Chatgpt" [Needs Manual Verification] (no ChatGPT affiliate program)',
+      qaNote: `Flagged "${cleaned}" [Needs Manual Verification] (no affiliate program)`,
     };
   }
 
@@ -625,14 +654,16 @@ function sanitizeDetectedBrand(
     };
   }
 
-  // Tag ambiguous single common English words for manual QA
+  // A single common English word is a parsing artifact, not a brand. Filter it
+  // outright: tagging it and still counting it let "Open" hold a twelfth of the
+  // affiliate view pool as a sponsor that does not exist.
   const isSingleWord = !/\s/.test(cleaned);
   if (isSingleWord && COMMON_SINGLE_WORDS.has(lower)) {
     return {
-      brand: `${cleaned} [Needs Manual Verification]`,
+      brand: '',
       isSelfPromotion: false,
-      needsManualVerification: true,
-      qaNote: `Appended [Needs Manual Verification] to single common word "${cleaned}"`,
+      needsManualVerification: false,
+      qaNote: `Filtered common-word detection "${cleaned}" (not a verifiable brand)`,
     };
   }
 
@@ -704,11 +735,9 @@ function extractCommercialSignals(
     'sign up with',
   ];
 
+  // Gear-affiliate domains are deliberately absent (see GEAR_AFFILIATE_DOMAINS):
+  // a camera kit list is not a sponsorship signal and must not enter the brand table.
   const monetizationDomains = [
-    'amzn.to',
-    'amazon.',
-    'geni.us',
-    'shareasale.com',
     'bit.ly',
     'linktr.ee',
     'gumroad.com',
@@ -760,7 +789,23 @@ function extractCommercialSignals(
     return !donationDomains.some((d) => lower.includes(d));
   });
 
-  const hasMonetizationUrl = commercialCandidateUrls.some((u) => {
+  // A link to a brand with no affiliate program (Midjourney, NotebookLM) is a
+  // creator using the tool, not a paid placement. Dropping it here keeps the
+  // phantom signal out of the counts and out of the brand table.
+  const qualifyingCommercialUrls = commercialCandidateUrls.filter((u) => {
+    try {
+      const host = new URL(u).hostname.replace(/^www\./, '').toLowerCase();
+      const label = host.split('.')[0];
+      return (
+        !NO_AFFILIATE_PROGRAM_BRANDS.has(label) &&
+        !NO_AFFILIATE_PROGRAM_BRANDS.has(host.replace(/\.[a-z]{2,}$/, ''))
+      );
+    } catch {
+      return true;
+    }
+  });
+
+  const hasMonetizationUrl = qualifyingCommercialUrls.some((u) => {
     const lower = u.toLowerCase();
     return (
       monetizationDomains.some((d) => lower.includes(d)) ||
@@ -812,8 +857,8 @@ function extractCommercialSignals(
       isAffiliateUrl: integrationType === 'affiliate',
     });
     detectedBrand = sanitized.brand;
-  } else if (hasAdsOrMonetization && commercialCandidateUrls.length > 0) {
-    for (const candidateUrl of commercialCandidateUrls) {
+  } else if (hasAdsOrMonetization && qualifyingCommercialUrls.length > 0) {
+    for (const candidateUrl of qualifyingCommercialUrls) {
       try {
         const host = new URL(candidateUrl).hostname.replace(/^www\./, '');
         const parts = host.split('.');
@@ -839,7 +884,7 @@ function extractCommercialSignals(
   return {
     email: cleanEmails[0] || null,
     promoCode,
-    urls: commercialCandidateUrls,
+    urls: qualifyingCommercialUrls,
     snippet: hasAdsOrMonetization
       ? sponsorLines[0] || lines.slice(0, 2).join(' — ').slice(0, 220)
       : hasDonationSignal
@@ -2514,7 +2559,8 @@ app.post('/api/enrich', requireAdminAuth, async (req, res) => {
 
 // Live Fresh Report Synthesis (Intel Engine v3 — 7-Section Structure & Precision Audit)
 app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
-  const { query, reportTitle, leads = [], mentions = [], capturedAtUtc } = req.body || {};
+  const { query, reportTitle, leads = [], mentions = [], capturedAtUtc, searchConfig = null } =
+    req.body || {};
   if (!Array.isArray(leads) || leads.length === 0) {
     return res.status(400).json({ error: 'Select or search at least 1 channel/video to build a factual report.' });
   }
@@ -2524,6 +2570,21 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       ? capturedAtUtc.trim()
       : `${new Date().toISOString().replace('T', ' ').substring(0, 16)} UTC`;
   const disclaimer = `Snapshot captured via YouTube API on ${utcStamp}. Views and metadata are dynamic and will change.`;
+
+  // A "top 50" slice is only reproducible with the search parameters that built
+  // it. Without them the report states that it cannot be reproduced, rather than
+  // implying this sample is the whole market.
+  const searchConfigLine =
+    searchConfig && typeof searchConfig === 'object'
+      ? `Originating search: q="${String(searchConfig.query || query || '').slice(
+          0,
+          200
+        )}", order=${String(searchConfig.order || 'relevance')}, regionCode=${
+          searchConfig.regionCode ? String(searchConfig.regionCode).toUpperCase() : 'any'
+        }, dateWindow=${String(searchConfig.dateWindow || 'all')}, maxResults=${
+          searchConfig.maxResults ? Number(searchConfig.maxResults) : 'n/a'
+        }.`
+      : 'Originating search parameters (order, region, date window, max results) were not supplied with this report, so this slice is not reproducible as-is; re-run the search with pinned parameters before comparing two snapshots.';
 
   const keys = await resolveKeys(req);
   const ai = getGeminiClient(keys.geminiKey);
@@ -2551,12 +2612,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       signal = 'donation';
     }
 
-    const isCommercial = Boolean(
-      m.hasAdsOrMonetization && signal !== 'unsponsored' && signal !== 'donation'
-    );
-
     const hasRawBrand =
-      isCommercial &&
       Boolean(rawBrand) &&
       !rawBrand.startsWith('None') &&
       rawBrand !== 'Unattributed Commercial Signal' &&
@@ -2570,7 +2626,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       isAffiliateUrl: signal === 'affiliate',
     });
 
-    if (hasRawBrand) {
+    if (hasRawBrand && signal !== 'donation') {
       rawBrandCount += 1;
       if (checked.isSelfPromotion || !checked.brand) {
         filteredOutCount += 1;
@@ -2583,21 +2639,44 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       }
     }
 
+    // A creator promoting their own book/course is not an external sponsor. The
+    // report excludes self-promotions, so the video must stop counting as a
+    // commercial signal here too — otherwise the rule is only cosmetic.
+    const isSelfPromo =
+      signal !== 'donation' &&
+      (checked.isSelfPromotion || rawBrand === 'Self-Promotion (Excluded)');
+    // Affiliate evidence built only from a rejected brand candidate (a common-word
+    // artifact or a brand with no affiliate program) is not a placement either —
+    // unless the video also carries a real promo code.
+    const brandEvidenceRejected = !checked.brand && !sanitizeServerPromoCode(m.code);
+    if (isSelfPromo || (signal === 'affiliate' && brandEvidenceRejected)) {
+      signal = 'unsponsored';
+    }
+
+    const isCommercial = Boolean(
+      m.hasAdsOrMonetization && signal !== 'unsponsored' && signal !== 'donation'
+    );
+
     const cleanCode = sanitizeServerPromoCode(m.code);
 
     return {
       ...m,
+      // `type` is the only field the saved report and its cards read, so the
+      // corrected signal must be written there too, not just in `signal`.
+      type: signal,
       signal,
       code: cleanCode,
       sanitizedBrand:
         signal === 'donation'
           ? 'Creator Donation / Tip Link'
+          : isSelfPromo
+          ? 'Self-Promotion (Excluded)'
           : !isCommercial
           ? 'None (Clean Video)'
-          : checked.isSelfPromotion
-          ? 'Self-Promotion (Excluded)'
           : checked.brand || 'Unattributed Commercial Signal',
-      qaNote: checked.qaNote,
+      qaNote:
+        checked.qaNote ||
+        (isSelfPromo ? `Excluded self-promotion "${rawBrand}"` : undefined),
     };
   });
 
@@ -2624,18 +2703,15 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
   const donationVideos = sanitizedMentions.filter((m: any) => m.signal === 'donation');
   const cleanVideos = sanitizedMentions.filter((m: any) => m.signal === 'unsponsored');
 
-  // E3: Accurate channel-level split of Clean Videos (monetized vs untapped channels)
+  // E3: Channel-level split derived from the SAME sanitized mentions that the
+  // report shows. The old lead-level fallback kept a channel "monetized" on
+  // evidence that had already been filtered out of the report, so the split and
+  // the brand table disagreed.
   const monetizedChannelKeys = new Set<string>();
   for (const m of sanitizedMentions) {
     if (m.signal === 'sponsored_video' || m.signal === 'ad_read' || m.signal === 'affiliate') {
       if (m.channelId) monetizedChannelKeys.add(`id:${m.channelId}`);
       if (m.channelName) monetizedChannelKeys.add(`name:${String(m.channelName).trim().toLowerCase()}`);
-    }
-  }
-  for (const l of leads) {
-    if (l.hasAdsOrMonetization && (l.verifiedMentions || 0) > 0) {
-      if (l.id) monetizedChannelKeys.add(`id:${l.id}`);
-      if (l.channelName) monetizedChannelKeys.add(`name:${String(l.channelName).trim().toLowerCase()}`);
     }
   }
   const cleanInMonetized = cleanVideos.filter(
@@ -2655,9 +2731,44 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
   const cleanInMonetizedViews = cleanInMonetized.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
   const cleanInUntappedViews = cleanInUntapped.reduce((s: number, m: any) => s + Number(m.viewCount || 0), 0);
 
-  const scopeLine = `This report covers "${query || reportTitle || 'YouTube Search'}", top ${sanitizedMentions.length} results. Not representative of entire YouTube.`;
+  const channelViewTotals = new Map<string, number>();
+  for (const m of sanitizedMentions) {
+    const key = String(m.channelName || 'Unknown channel');
+    channelViewTotals.set(key, (channelViewTotals.get(key) || 0) + Number(m.viewCount || 0));
+  }
+  const topChannelEntry = Array.from(channelViewTotals.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+  const topChannelPct = topChannelEntry && totalViews > 0 ? Math.round((topChannelEntry[1] / totalViews) * 100) : 0;
+
+  const untappedChannelCount = new Set(
+    cleanInUntapped.map((m: any) => String(m.channelId || m.channelName || '').trim().toLowerCase())
+  ).size;
+  const cleanChannelTotals = new Map<string, number>();
+  for (const m of cleanVideos) {
+    const key = String(m.channelName || 'Unknown channel');
+    cleanChannelTotals.set(key, (cleanChannelTotals.get(key) || 0) + Number(m.viewCount || 0));
+  }
+  const topCleanEntry = Array.from(cleanChannelTotals.entries()).sort((a, b) => b[1] - a[1])[0] || null;
+  const topCleanChannelPct = topCleanEntry && cleanViews > 0 ? Math.round((topCleanEntry[1] / cleanViews) * 100) : 0;
+
+  // Concentration is disclosed up front: a 50-video slice dominated by one
+  // channel is not 50 independent opportunities, and the report must say so.
+  const concentrationLine = `${
+    topChannelEntry ? `${topChannelEntry[0]} alone = ${topChannelPct}% of snapshot views` : 'No channel concentration available'
+  }; the ${cleanVideos.length} clean videos sit on ${cleanChannelTotals.size} channel${
+    cleanChannelTotals.size === 1 ? '' : 's'
+  }${topCleanEntry ? `, and ${topCleanEntry[0]} holds ${topCleanChannelPct}% of clean-video views` : ''}. Count videos, not independent placements.`;
+
+  const cleanConcentrationLine =
+    cleanVideos.length > 0
+      ? `${cleanInUntapped.length} clean videos on ${untappedChannelCount} untapped channel${
+          untappedChannelCount === 1 ? '' : 's'
+        }${topCleanEntry ? `; ${topCleanEntry[0]} holds ${topCleanChannelPct}% of clean-video views` : ''}. Videos published 180+ days ago are labelled evergreen/stale — they are not fresh inventory.`
+      : 'No clean videos in this slice.';
+
+  const scopeLine = `This report covers "${query || reportTitle || 'YouTube Search'}", top ${sanitizedMentions.length} results. Not representative of entire YouTube. ${searchConfigLine}`;
 
   const brandRowsMap = new Map<string, { count: number; views: number; types: Set<string> }>();
+  const manualVerifyBrands = new Map<string, number>();
   for (const m of sanitizedMentions) {
     if (
       m.signal === 'unsponsored' ||
@@ -2669,12 +2780,29 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
     ) {
       continue;
     }
+    // An unverified candidate is not a verified sponsor; it never enters the
+    // brand table the report is pitched from.
+    if (String(m.sanitizedBrand).includes('[Needs Manual Verification]')) {
+      manualVerifyBrands.set(
+        m.sanitizedBrand,
+        (manualVerifyBrands.get(m.sanitizedBrand) || 0) + 1
+      );
+      continue;
+    }
     const cur = brandRowsMap.get(m.sanitizedBrand) || { count: 0, views: 0, types: new Set<string>() };
     cur.count += 1;
     cur.views += Number(m.viewCount || 0);
     cur.types.add(m.signal);
     brandRowsMap.set(m.sanitizedBrand, cur);
   }
+
+  const manualVerifyBrandLine = manualVerifyBrands.size
+    ? `\n*Held for manual verification (never pitchable, not counted as sponsors): ${Array.from(
+        manualVerifyBrands.entries()
+      )
+        .map(([b, n]) => `${b} — ${n} video${n === 1 ? '' : 's'}`)
+        .join(', ')}.*`
+    : '';
   const topBrandsText = Array.from(brandRowsMap.entries())
     .sort((a, b) => b[1].views - a[1].views)
     .slice(0, 15)
@@ -2692,9 +2820,13 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
     .map((m: any) => {
       const days = Number(m.daysSincePublished || 0);
       const earlyNote = days > 0 && days < 7 ? ' | Velocity Note: Day-1 spike; sustained rate unknown (<7d old)' : '';
+      const ageNote =
+        days >= 180
+          ? ` | Age Note: published ${days >= 365 ? `${(days / 365).toFixed(1)}y` : `${Math.round(days / 30)}mo`} ago — evergreen/stale, not fresh inventory`
+          : '';
       return `- **${m.channelName}** — "${m.videoTitle}" (${Number(m.viewCount || 0).toLocaleString()} Snapshot Views | Avg Daily Views (Lifetime): ${Number(
         m.dailyViews || 0
-      ).toLocaleString()}${earlyNote} | ${m.videoUrl})`;
+      ).toLocaleString()}${earlyNote}${ageNote} | Published ${m.verifiedAt || 'n/a'} | ${m.videoUrl})`;
     })
     .join('\n');
 
@@ -2795,7 +2927,6 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
         )}. This is a small sample — treat every percentage as directional, not statistically significant.`;
 
   const provenanceRows = sanitizedMentions
-    .slice(0, 40)
     .map(
       (m: any) =>
         `| ${m.channelName} | ${m.videoId} | ${fmt(m.viewCount)} | ${m.verifiedAt || 'n/a'} | YouTube Data API v3 · videos.list |`
@@ -2824,6 +2955,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
 - **Channel Definition**: *Monetized Channel = channel with ≥1 commercial signal (sponsored_video, ad_read, affiliate) detected across any audited video.*
 - **Channels Audited**: ${leads.length} · **Videos Analyzed**: ${sanitizedMentions.length} · **Snapshot Views**: ${fmt(totalViews)} ${sourceTag('videos.list statistics.viewCount')}
 - **Sample Caveat**: ${sampleCaveat}
+- **Concentration**: ${concentrationLine}
 
 ## 2. Signal Breakdown (Mutually Exclusive)
 - **Paid Placement (\`sponsored_video\`)**: ${sponsoredVideos.length} videos · ${sponsoredViews.toLocaleString()} Snapshot Views
@@ -2833,19 +2965,22 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       ? `\n- **Creator Support (\`donation\` — Non-Commercial)**: ${donationVideos.length} videos · ${donationViews.toLocaleString()} Snapshot Views`
       : ''
   }
-- **Clean Video (\`unsponsored\`)**: ${cleanVideos.length} videos · ${cleanViews.toLocaleString()} Snapshot Views — split into **${cleanInMonetized.length} within monetized channels** (${cleanInMonetizedViews.toLocaleString()} views) and **${cleanInUntapped.length} on untapped channels** (${cleanInUntappedViews.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
+- **Clean Video (\`unsponsored\`)**: ${cleanVideos.length} videos · ${cleanViews.toLocaleString()} Snapshot Views — split into **${cleanInMonetized.length} videos on ${new Set(
+    cleanInMonetized.map((m: any) => String(m.channelId || m.channelName || '').trim().toLowerCase())
+  ).size} monetized channel(s)** (${cleanInMonetizedViews.toLocaleString()} views) and **${cleanInUntapped.length} videos on ${untappedChannelCount} untapped channel(s)** (${cleanInUntappedViews.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
 
 ## 3. Top Brands (Sanitized)
 *Verified external commercial sponsors & affiliate brands (donation links, self-promotions, and parsing artifacts excluded).*
-${topBrandsText || '- No verified external brand names extracted in this sample.'}
+${topBrandsText || '- No verified external brand names extracted in this sample.'}${manualVerifyBrandLine}
 
 ## 4. Clean Video Spotlight
 *Disclaimer: Text-based signals only; visual/verbal placements not detected. Brand-owned SaaS vendor channels excluded from clean placement candidates.*
+*Concentration & age: ${cleanConcentrationLine}*
 ${cleanSpotlightText || '- No Clean Videos (`unsponsored`) in this selection.'}
 
-## 5. Cross-Niche Opportunities
-- **Value Proposition**: AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos.
-- When targeting clean videos outside core AI topics, frame placement around verified audience workflow overlap (real estate CRMs, finance/tax analytics, EdTech, design/productivity tools) rather than claiming the video is about AI.
+## 5. Cross-Niche Opportunities (Hypothesis — Not Measured Here)
+- **Not measured in this snapshot**: the audited sample covers only "${query || reportTitle || 'this query'}". No adjacent-vertical videos were captured, so this report claims no cross-niche inventory, view volume, or arbitrage value.
+- **Before it can be pitched**: run a separate search in the target vertical, audit it with these same rules, and report its own counts. Until then this section is a hypothesis, not a finding.
 
 ## 6. Last-Three-Upload Consistency
 *Advisory signal. It adjusts ranking by at most ±6 points and never removes a channel from the results.*
@@ -2864,11 +2999,13 @@ ${dataGaps.map((g) => `- ${g}`).join('\n')}
 ## 8. Methodology & Definitions
 **Data source.** YouTube Data API v3 (\`search.list\`, \`videos.list\`, \`channels.list\`, \`playlistItems.list\`, \`commentThreads.list\`). Snapshot captured ${utcStamp}. Views and metadata are dynamic and will change after capture.
 
+**Search parameters.** ${searchConfigLine} A different order (relevance vs. date vs. view count) or date window selects a different sample: two reports built from different configurations are different products, not contradictory measurements of the same market.
+
 **Metric definitions.**
 - **Snapshot Views** = \`statistics.viewCount\` at capture time. Not lifetime-normalised.
 - **Avg Daily Views (Lifetime)** = Snapshot Views ÷ days since publication. A lifetime average, not a current rate.
-- **Engagement Rate** = (likes + comments) ÷ views × 100, from \`statistics\`. Videos with hidden like/comment counts report n/a, never 0.
-- **Monetized Channel** = channel with ≥1 commercial signal (\`sponsored_video\`, \`ad_read\`, \`affiliate\`) detected across any audited video.
+- **Monetized Channel** = channel with ≥1 commercial signal (\`sponsored_video\`, \`ad_read\`, \`affiliate\`) detected across any audited video in this snapshot.
+- **Untapped Channel** = channel with zero commercial signals detected in this snapshot. This is not evidence that the channel has never run a sponsorship — it can be untapped here and monetized in another snapshot.
 - **Clean Video** = no commercial signal detected in title, description, or top comments. Text-only scan; visual/verbal placements are not detected.
 
 **Last-three-upload consistency rule.**
@@ -2879,7 +3016,7 @@ ${dataGaps.map((g) => `- ${g}`).join('\n')}
 - Fewer than three uploads, or hidden statistics → **Insufficient data** (0 adjustment, channel not penalised).
 - The adjustment is bounded to ±6 points and is additive only. It never filters a channel out.
 
-**Signal classification.** Mutually exclusive, in precedence order: \`sponsored_video\` > \`ad_read\` > \`affiliate\` > \`donation\` > \`unsponsored\`. Donation/tip links are non-commercial and reported separately.
+**Signal classification.** Mutually exclusive, in precedence order: \`sponsored_video\` > \`ad_read\` > \`affiliate\` > \`donation\` > \`unsponsored\`. Donation/tip links are non-commercial and reported separately. Gear-shop links (\`amzn.to\`, \`amazon.\`, \`geni.us\`, \`shareasale.com\`) are creator kit lists, not placements, and are excluded from signal counts and the brand table. Creator-owned products (own book/course) are self-promotion and excluded from the commercial split.
 
 **Known limitations.**
 - Text-based detection only; spoken or on-screen placements without a description/comment trace are missed.
@@ -2894,7 +3031,7 @@ ${dataGaps.map((g) => `- ${g}`).join('\n')}
 ${qaNotes.length > 0 ? qaNotes.map((n) => `- **Filter Action**: ${n}`).join('\n') : '- **Filter Action**: Applied domain prefix stripping, promo dictionary filtering, donation separation, and self-promotion exclusion.'}
 
 ## 10. Provenance Appendix
-Every row below is traceable to a specific video ID and API endpoint at the capture timestamp.
+All ${sanitizedMentions.length} analysed videos are listed below — not a truncated sample — each traceable to its video ID and API endpoint at the capture timestamp.
 
 | Channel | Video ID | Snapshot Views | Published | Source |
 |---|---|---|---|---|
@@ -2910,6 +3047,9 @@ ${factualSummary}`;
   return res.json({
     success: true,
     reportMarkdown: fallbackMd,
+    // The sanitized record set is returned so the saved report, its cards, and
+    // this markdown all count the same videos the same way.
+    mentions: sanitizedMentions,
     generatedBy: 'deterministic',
     capturedAtUtc: utcStamp,
     dataGaps,
