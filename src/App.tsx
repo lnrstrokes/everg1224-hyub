@@ -765,6 +765,7 @@ export default function App() {
     // The endpoint returns the sanitized records it counted. Using them keeps the
     // saved report, its cards, and its markdown on the same numbers.
     let serverMentions: Mention[] | null = null;
+    let serverCanonical: SavedReport['canonical'] | null = null;
     try {
       const { data } = await apiFetchJson('/api/reports/generate', {
         method: 'POST',
@@ -782,6 +783,9 @@ export default function App() {
       }
       if (Array.isArray(data.mentions) && data.mentions.length > 0) {
         serverMentions = data.mentions as Mention[];
+      }
+      if (data.canonical) {
+        serverCanonical = data.canonical as SavedReport['canonical'];
       }
     } catch {
       // fallback below
@@ -810,6 +814,7 @@ export default function App() {
       markdown,
       leads: subLeads,
       mentions: serverMentions || subMentions,
+      canonical: serverCanonical || undefined,
     };
 
     setSavedReports((prev) => [newReport, ...prev]);
