@@ -108,32 +108,82 @@ export async function getAccessToken(sa: ServiceAccount): Promise<string> {
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
-async function sheetsFetch(sa: ServiceAccount, pathAndQuery: string, init: RequestInit = {}): Promise<any> {
-  const token = await getAccessToken(sa);
-  const res = await fetch(`${SHEETS_BASE}${pathAndQuery}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      ...(init.headers || {}),
-    },
-  });
-  const text = await res.text();
-  let json: any = null;
-  if (text) {
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
+// Simple in-memory cache for read results to avoid hammering the Sheets API
+// (HTTP 429 rate limits). Keyed by spreadsheetId+range, TTL 30 seconds.
+const readCache = new Map<string, { data: any; expiresAt: number }>();
+const READ_CACHE_TTL_MS = 30_000;
+
+function getCachedRead(key: string): any | null {
+  const entry = readCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    readCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+function setCachedRead(key: string, data: any): void {
+  // Evict stale entries opportunistically to keep memory bounded.
+  if (readCache.size > 200) {
+    const now = Date.now();
+    for (const [k, v] of readCache) {
+      if (now > v.expiresAt) readCache.delete(k);
     }
   }
-  if (!res.ok) {
+  readCache.set(key, { data, expiresAt: Date.now() + READ_CACHE_TTL_MS });
+}
+
+/** Invalidate cached reads for a spreadsheet (call after writes). */
+export function invalidateSheetCache(spreadsheetId: string): void {
+  for (const key of readCache.keys()) {
+    if (key.startsWith(spreadsheetId + '::')) readCache.delete(key);
+  }
+}
+
+async function sheetsFetch(sa: ServiceAccount, pathAndQuery: string, init: RequestInit = {}): Promise<any> {
+  const token = await getAccessToken(sa);
+  const method = (init.method || 'GET').toUpperCase();
+  const isRead = method === 'GET';
+
+  // Retry with exponential backoff on 429 (rate limit) responses.
+  const MAX_RETRIES = 3;
+  let lastErr: any = null;
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    const res = await fetch(`${SHEETS_BASE}${pathAndQuery}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let json: any = null;
+    if (text) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = null;
+      }
+    }
+    if (res.ok) {
+      return json;
+    }
     const msg = json?.error?.message || text.slice(0, 300) || 'unknown error';
     const e = new Error(`Sheets API error (HTTP ${res.status}): ${msg}`) as Error & { status: number };
     e.status = res.status;
+    lastErr = e;
+
+    // Only retry on 429, and only for reads (writes should not be silently retried).
+    if (res.status === 429 && isRead && attempt < MAX_RETRIES) {
+      const delay = Math.min(1000 * Math.pow(2, attempt), 8000);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
+    }
     throw e;
   }
-  return json;
+  throw lastErr;
 }
 
 /** Escapes a tab name for use inside an A1 range. */
@@ -193,6 +243,7 @@ export async function updateRange(
     `/${spreadsheetId}/values/${encodeURIComponent(range)}?valueInputOption=RAW`,
     { method: 'PUT', body: JSON.stringify({ range, majorDimension: 'ROWS', values }) }
   );
+  invalidateSheetCache(spreadsheetId);
 }
 
 /** Appends rows to a tab, creating the tab + headers first if needed. */
@@ -212,6 +263,7 @@ export async function appendRows(
     `/${spreadsheetId}/values/${encodeURIComponent(range)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     { method: 'POST', body: JSON.stringify({ range, majorDimension: 'ROWS', values: rows }) }
   );
+  invalidateSheetCache(spreadsheetId);
   return { appended: rows.length };
 }
 
@@ -221,19 +273,29 @@ export async function readSheetObjects(
   spreadsheetId: string,
   tab: string
 ): Promise<Record<string, string>[]> {
+  const cacheKey = `${spreadsheetId}::${tab}`;
+  const cached = getCachedRead(cacheKey);
+  if (cached) return cached as Record<string, string>[];
+
   const range = quoteTab(tab);
   const json = await sheetsFetch(sa, `/${spreadsheetId}/values/${encodeURIComponent(range)}`);
   const values: string[][] = json?.values || [];
-  if (values.length < 2) return [];
+  if (values.length < 2) {
+    const empty: Record<string, string>[] = [];
+    setCachedRead(cacheKey, empty);
+    return empty;
+  }
 
   const headers = values[0].map((h) => String(h || '').trim());
-  return values.slice(1).map((row) => {
+  const result = values.slice(1).map((row) => {
     const obj: Record<string, string> = {};
     headers.forEach((h, i) => {
       if (h) obj[h] = row[i] !== undefined ? String(row[i]) : '';
     });
     return obj;
   });
+  setCachedRead(cacheKey, result);
+  return result;
 }
 
 /** Clears all values in a tab but keeps the tab and its headers. */
@@ -243,4 +305,5 @@ export async function clearTab(sa: ServiceAccount, spreadsheetId: string, tab: s
     method: 'POST',
     body: JSON.stringify({}),
   });
+  invalidateSheetCache(spreadsheetId);
 }

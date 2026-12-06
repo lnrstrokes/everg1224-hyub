@@ -76,6 +76,8 @@ export interface Lead {
   publishedAt?: string;
   daysSincePublished?: number;
   commentDraft?: string;
+  commented?: boolean;
+  commentedAt?: string;
   source?: string;
   dynamicScore?: number;
   /** Flag set when video title/description contains high-risk sentiment keywords (scam, expose, critique, fake, warning, avoid, danger, accident) */

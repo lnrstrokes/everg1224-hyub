@@ -283,11 +283,19 @@ export default function App() {
   };
 
   const showToast = (message: string, type: 'good' | 'bad' | 'info' = 'good') => {
-    const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
+    // Deduplicate: normalize rate-limit messages so repeated 429 errors don't stack.
+    const isRateLimit = /429|rate.?limit|quota.?exceeded/i.test(message);
+    setToasts((prev) => {
+      if (isRateLimit && prev.some((t) => /429|rate.?limit|quota.?exceeded/i.test(t.message))) {
+        return prev;
+      }
+      if (prev.some((t) => t.message === message && t.type === type)) return prev;
+      const id = Math.random().toString(36).substring(2, 9);
+      setTimeout(() => {
+        setToasts((p) => p.filter((t) => t.id !== id));
+      }, 4000);
+      return [...prev, { id, message, type }];
+    });
   };
 
   const handleInstallClick = async () => {
@@ -1245,6 +1253,21 @@ export default function App() {
             onRemove={(idx) => {
               setOutreachQueue((prev) => prev.filter((_, i) => i !== idx));
               showToast('Removed channel from outreach queue', 'info');
+            }}
+            onMarkCommented={(idx) => {
+              const item = outreachQueue[idx];
+              setOutreachQueue((prev) => prev.filter((_, i) => i !== idx));
+              // Mark the corresponding lead as commented so it reflects in the Leads view.
+              if (item) {
+                setLeads((prev) =>
+                  prev.map((l) =>
+                    l.channelName === item.channelName
+                      ? { ...l, commented: true, commentedAt: new Date().toISOString() }
+                      : l
+                  )
+                );
+              }
+              showToast('Lead marked as commented and moved from queue', 'good');
             }}
             onCopyPitch={(item) => {
               const isUntapped = !item.hasAdsOrMonetization;
