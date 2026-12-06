@@ -489,7 +489,7 @@ export const LeadsView: React.FC<LeadsViewProps> = ({
             <div className="text-xl font-black text-white mt-1">{filtered.length}</div>
           </div>
           <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800/60">
-            <div className="text-[11px] text-slate-400 uppercase tracking-wider">30d Lifetime Projection</div>
+            <div className="text-[11px] text-slate-400 uppercase tracking-wider">30d Projected Views (at lifetime avg)</div>
             <div className="text-xl font-black text-white mt-1">{((totalDaily * 30) / 1000000).toFixed(2)}M</div>
           </div>
           <div className="bg-slate-950/40 p-3 rounded-xl border border-slate-800/60">

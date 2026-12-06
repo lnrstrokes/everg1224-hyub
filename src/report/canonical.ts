@@ -228,6 +228,7 @@ import {
   canonicalBrandName,
   verifyBrandAffiliate,
 } from './brand-registry.js';
+import { isExcludedBrandSignal } from '../utils/exclusionList.js';
 
 export function isInstitutionalChannel(channelName: string, channelId?: string): boolean {
   const hay = `${channelName || ''} ${channelId || ''}`.toLowerCase();
@@ -407,6 +408,13 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
 
   const classified = reconciled.map((m) => {
     const brand = String(m.brand || '').trim();
+
+    // --- Exclusion Rule: reclassify excluded brand signals to unsponsored ---
+    // If the brand is in the exclusion list (self-promotion, parsing artifacts),
+    // reclassify its signal to 'unsponsored' before computing commercial totals.
+    if (isExcludedBrandSignal(brand)) {
+      return { ...m, signal: 'unsponsored' as SignalKey, brand: undefined };
+    }
 
     // A sponsored_video row with no attributable brand is a sponsorship, not an
     // affiliate link. It belongs in its own line — a sponsorship does not need
