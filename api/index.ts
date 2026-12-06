@@ -17,6 +17,7 @@ import {
 import { KeyManager, httpError } from '../lib/key-manager.js';
 import { getSpreadsheetMeta, parseServiceAccount } from '../lib/google-sheets.js';
 import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from '../lib/ai-chat.js';
+import { buildCanonicalFacts, runFactCheck } from '../lib/factcheck.js';
 import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
 import { readSheetObjects } from '../lib/google-sheets.js';
 import {
@@ -3137,7 +3138,95 @@ app.post('/api/chat', requireAdminAuth, async (req, res) => {
     model: result.model,
     toolTrace: result.toolTrace,
     keyIndex: result.keyIndex,
+    // Figures the sheet never returned. The client shows them instead of
+    // letting an invented view count pass as fact.
+    unverifiedFigures: result.unverifiedFigures || [],
   });
+});
+
+/* ========================================================================== */
+/* Deterministic fact-check for uploaded reports and generated images           */
+/* ========================================================================== */
+
+app.post('/api/factcheck', requireAdminAuth, async (req, res) => {
+  const { text, image, imageMimeType } = req.body || {};
+  const reportText = typeof text === 'string' ? text.slice(0, 200_000) : '';
+  const imageData = typeof image === 'string' ? image.trim() : '';
+
+  if (!reportText.trim() && !imageData) {
+    return res.status(400).json({
+      success: false,
+      error: 'Send report text or an image to fact-check.',
+    });
+  }
+
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.status(400).json({
+      success: false,
+      error:
+        'A Google service account and Sheet ID are required: the sheet is the only source of truth for this check.',
+    });
+  }
+
+  try {
+    const rows = await readSheetObjects(sa, resolved.googleSheetId, TABS.analytics);
+    const facts = buildCanonicalFacts(rows, TABS.analytics);
+
+    // Image text comes from OCR, so it is only a source of claims; the verdict
+    // is decided by comparing those claims to the sheet, never by the model.
+    let imageText = '';
+    let imageNote = '';
+    if (imageData) {
+      const keys = await resolveKeys(req);
+      const ai = getGeminiClient(keys.geminiKey);
+      if (!ai) {
+        imageNote =
+          'The image was not read because no Gemini key is configured, so its figures are unverified.';
+      } else {
+        const raw = imageData.replace(/^data:[^;]+;base64,/, '');
+        try {
+          const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { inlineData: { mimeType: imageMimeType || 'image/png', data: raw } },
+                  {
+                    text:
+                      'Transcribe every visible character in this image verbatim. Do not summarise, explain, correct, round or infer anything: copy the numbers exactly as printed, one item per line. If a character is unreadable, write [unreadable] instead of guessing.',
+                  },
+                ],
+              },
+            ],
+            config: { temperature: 0 },
+          });
+          imageText = (response.text || '').trim();
+        } catch (err: any) {
+          imageNote = `The image could not be read (${err?.message || 'vision request failed'}), so its figures are unverified.`;
+        }
+        if (!imageText && !imageNote) {
+          imageNote = 'No text was found in the image, so its figures are unverified.';
+        }
+      }
+    }
+
+    const result = runFactCheck(facts, { text: reportText, imageText });
+    if (imageNote) result.notes.push(imageNote);
+
+    return res.json({
+      success: true,
+      result,
+      transcription: imageText.slice(0, 4000),
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Fact-check failed.',
+    });
+  }
 });
 
 // Exposes the canonical schema so the UI can render it without duplicating it.

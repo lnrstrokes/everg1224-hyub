@@ -11,6 +11,8 @@ import {
   User as UserIcon,
   Sparkles,
   ShieldCheck,
+  Upload,
+  AlertTriangle,
 } from 'lucide-react';
 
 type ChatModel = 'gemini' | 'groq';
@@ -28,6 +30,40 @@ interface Message {
   content: string;
   model?: ChatModel;
   toolTrace?: ToolTrace[];
+  error?: string;
+  /** Figures in the reply with no counterpart in the sheet data. */
+  unverifiedFigures?: string[];
+}
+
+interface FactCheckFinding {
+  kind: string;
+  source: 'text' | 'image';
+  location: string;
+  reportValue: string;
+  sheetValue: string;
+  channelName?: string;
+}
+
+interface FactCheckResult {
+  verdict: 'clean' | 'discrepancies' | 'unverifiable';
+  verified: number;
+  unchecked: number;
+  findings: FactCheckFinding[];
+  facts: {
+    tab: string;
+    channels: number;
+    institutionalChannels: number;
+    actionableCleanChannels: number;
+    actionableCleanViews: number;
+    totalSnapshotViews: number;
+    medianOfMedians: number;
+  };
+  notes: string[];
+}
+
+interface FactCheckState {
+  result?: FactCheckResult;
+  transcription?: string;
   error?: string;
 }
 
@@ -87,6 +123,8 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
   const [messages, setMessages] = useState<Message[]>(restored?.messages ?? []);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [factCheck, setFactCheck] = useState<FactCheckState | null>(null);
+  const [checking, setChecking] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -146,6 +184,9 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
           content: data.reply || '(empty response)',
           model: data.model,
           toolTrace: data.toolTrace,
+          unverifiedFigures: Array.isArray(data.unverifiedFigures)
+            ? (data.unverifiedFigures as string[])
+            : [],
         },
       ]);
     } catch {
@@ -155,6 +196,47 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
       ]);
     } finally {
       setSending(false);
+    }
+  };
+
+  // Deterministic check: the server compares every figure in the upload to the
+  // sheet and returns the discrepancies. No model decides whether it is right.
+  const runReportCheck = async (file: File) => {
+    setChecking(true);
+    setFactCheck(null);
+    try {
+      const body: Record<string, unknown> = {};
+
+      if (file.type.startsWith('image/')) {
+        body.image = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read the image file.'));
+          reader.readAsDataURL(file);
+        });
+        body.imageMimeType = file.type || 'image/png';
+      } else {
+        body.text = (await file.text()).slice(0, 200_000);
+      }
+
+      const { res, data } = await apiFetchJson('/api/factcheck', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+
+      if (!res.ok || !data?.success) {
+        setFactCheck({ error: data?.error || `Fact-check failed (HTTP ${res.status}).` });
+        return;
+      }
+
+      setFactCheck({
+        result: data.result as FactCheckResult,
+        transcription: typeof data.transcription === 'string' ? data.transcription : '',
+      });
+    } catch (err: any) {
+      setFactCheck({ error: err?.message || 'Could not reach the server.' });
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -260,6 +342,16 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
                 )}
               </div>
 
+              {m.unverifiedFigures && m.unverifiedFigures.length > 0 && (
+                <div className="flex items-start gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    No match in the sheet data for {m.unverifiedFigures.join(', ')} — verify before
+                    sending this on.
+                  </span>
+                </div>
+              )}
+
               {m.toolTrace && m.toolTrace.length > 0 && (
                 <div className="space-y-1">
                   {m.toolTrace.map((t, i) => (
@@ -298,6 +390,101 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Deterministic fact-check for reports and generated images */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-4 space-y-3">
+        <div className="flex items-start gap-3">
+          <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-white">Fact-check a report or generated image</h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Every figure is compared to the sheet row it should come from. No model writes the
+              verdict, and anything the sheet cannot confirm is listed instead of passed.
+            </p>
+          </div>
+        </div>
+
+        <label
+          className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+            checking
+              ? 'bg-slate-800 text-slate-500 cursor-wait'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+          }`}
+        >
+          {checking ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Upload className="w-3.5 h-3.5" />
+          )}
+          {checking ? 'Checking against the sheet…' : 'Upload report or image'}
+          <input
+            type="file"
+            className="hidden"
+            accept=".txt,.md,.csv,.json,text/plain,image/png,image/jpeg,image/webp"
+            disabled={checking}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void runReportCheck(file);
+            }}
+          />
+        </label>
+
+        {factCheck?.error && (
+          <div className="flex items-start gap-2 text-[11px] px-2.5 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{factCheck.error}</span>
+          </div>
+        )}
+
+        {factCheck?.result &&
+          (() => {
+            const check = factCheck.result;
+            const tone =
+              check.verdict === 'clean'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : check.verdict === 'discrepancies'
+                  ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300';
+            const headline =
+              check.verdict === 'clean'
+                ? `Clean — ${check.verified} figure(s) matched the sheet exactly`
+                : check.verdict === 'discrepancies'
+                  ? `${check.findings.length} discrepancy(ies) against the sheet`
+                  : 'Not verifiable against the sheet';
+
+            return (
+              <div className={`rounded-xl border p-3 space-y-2 text-[11px] ${tone}`}>
+                <div className="font-bold uppercase tracking-wide">{headline}</div>
+
+                {check.findings.length > 0 && (
+                  <ul className="space-y-1">
+                    {check.findings.slice(0, 40).map((f, i) => (
+                      <li key={`${f.kind}-${i}`} className="font-mono text-[10px] break-words">
+                        {f.source === 'image' ? 'image' : f.location}: {f.reportValue} →{' '}
+                        {f.sheetValue}
+                        {f.channelName ? ` (${f.channelName})` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="text-slate-400">
+                  {check.facts.channels} channel(s) ·{' '}
+                  {check.facts.totalSnapshotViews.toLocaleString()} snapshot views · median{' '}
+                  {check.facts.medianOfMedians.toLocaleString()} · {check.verified} verified ·{' '}
+                  {check.unchecked} not checkable
+                </div>
+
+                {check.notes.map((note, i) => (
+                  <div key={`note-${i}`} className="text-slate-500">
+                    {note}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
       </div>
 
       {/* Composer */}

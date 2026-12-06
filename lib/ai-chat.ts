@@ -11,6 +11,7 @@
 
 import { GoogleGenAI } from '@google/genai';
 import { KeyManager, httpError } from './key-manager.js';
+import { collectEvidenceNumbers, findUnverifiedFigures } from './factcheck.js';
 import {
   ANALYTICS_HEADERS,
   GROQ_TOOL_NAMES,
@@ -62,6 +63,13 @@ export interface ChatResult {
   toolTrace: ToolTraceEntry[];
   keyIndex?: number;
   error?: string;
+  /**
+   * Figures in the reply with no counterpart in the tool data. Non-empty means
+   * the answer contains a number the sheet never returned — it is surfaced to the
+   * user instead of being trusted, since an invented view count is exactly the
+   * failure a critic would notice.
+   */
+  unverifiedFigures?: string[];
 }
 
 const MAX_TOOL_ROUNDS = 6;
@@ -172,6 +180,8 @@ async function runGemini(
 ): Promise<ChatResult> {
   const km = new KeyManager(keys, 'Gemini');
   const trace: ToolTraceEntry[] = [];
+  // Raw tool payloads, kept only to check the reply's figures against them.
+  const evidence: unknown[] = [];
 
   const result = await km.run(async (apiKey) => {
     const ai = new GoogleGenAI({ apiKey });
@@ -229,6 +239,7 @@ async function runGemini(
       const responseParts: any[] = [];
       for (const call of calls) {
         const toolResult = await executeTool(call.name, call.args || {}, ctx);
+        evidence.push(toolResult.data);
         trace.push({
           tool: call.name,
           args: call.args || {},
@@ -257,7 +268,15 @@ async function runGemini(
   if (!result.ok) {
     return { ok: false, reply: '', model: 'gemini', toolTrace: trace, error: result.error };
   }
-  return { ok: true, reply: result.value || '', model: 'gemini', toolTrace: trace, keyIndex: result.keyIndex };
+  const reply = result.value || '';
+  return {
+    ok: true,
+    reply,
+    model: 'gemini',
+    toolTrace: trace,
+    keyIndex: result.keyIndex,
+    unverifiedFigures: findUnverifiedFigures(reply, collectEvidenceNumbers(evidence)),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -375,6 +394,8 @@ function groqToolDefs(names: ToolName[]) {
 async function runGroq(messages: ChatMessage[], ctx: ToolContext, keys: string[]): Promise<ChatResult> {
   const km = new KeyManager(keys, 'Groq');
   const trace: ToolTraceEntry[] = [];
+  // Raw tool payloads, kept only to check the reply's figures against them.
+  const evidence: unknown[] = [];
 
   const result = await km.run(async (apiKey) => {
     const convo: any[] = [
@@ -444,6 +465,7 @@ async function runGroq(messages: ChatMessage[], ctx: ToolContext, keys: string[]
           args = {};
         }
         const toolResult = await executeTool(call.function?.name, args, ctx);
+        evidence.push(toolResult.data);
         trace.push({
           tool: call.function?.name,
           args,
@@ -468,7 +490,15 @@ async function runGroq(messages: ChatMessage[], ctx: ToolContext, keys: string[]
   if (!result.ok) {
     return { ok: false, reply: '', model: 'groq', toolTrace: trace, error: result.error };
   }
-  return { ok: true, reply: result.value || '', model: 'groq', toolTrace: trace, keyIndex: result.keyIndex };
+  const reply = result.value || '';
+  return {
+    ok: true,
+    reply,
+    model: 'groq',
+    toolTrace: trace,
+    keyIndex: result.keyIndex,
+    unverifiedFigures: findUnverifiedFigures(reply, collectEvidenceNumbers(evidence)),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
