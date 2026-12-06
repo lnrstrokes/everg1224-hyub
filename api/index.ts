@@ -26,6 +26,7 @@ import {
   countSentToday,
   processOutreachQueue,
   readQueue,
+  removeFromQueue,
 } from '../lib/outreach.js';
 import {
   buildCanonicalReport,
@@ -3500,6 +3501,7 @@ app.post('/api/outreach/approve', requireAdminAuth, async (req, res) => {
       channelId: req.body?.channelId,
       channelName: req.body?.channelName,
       email: req.body?.email,
+      outreachType: req.body?.outreachType,
     },
     { serviceAccount: sa, sheetId: resolved.googleSheetId, youtubeApiKey: resolved.youtubeApiKey }
   );
@@ -3507,6 +3509,85 @@ app.post('/api/outreach/approve', requireAdminAuth, async (req, res) => {
     return res.status(400).json({ success: false, error: (result.data as any)?.error || 'Approval failed.' });
   }
   res.json({ success: true, ...(result.data as any) });
+});
+
+// Bulk approve: one request queues many leads, so a phone does not have to
+// round-trip per lead. Each lead still goes through the same approval tool
+// (institutional guard included), and one bad lead never blocks the rest.
+app.post('/api/outreach/bulk-approve', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.status(400).json({ success: false, error: 'Google Sheet is not configured yet.' });
+  }
+
+  const outreachType = String(req.body?.outreachType || 'inbox').toLowerCase() === 'comment' ? 'comment' : 'inbox';
+  const incoming = Array.isArray(req.body?.leads) ? req.body.leads.slice(0, 200) : [];
+  if (!incoming.length) {
+    return res.status(400).json({ success: false, error: 'No leads selected.' });
+  }
+
+  const approved: { channelId: string; channelName: string; leadId: string }[] = [];
+  const failed: { channelId: string; channelName: string; error: string }[] = [];
+
+  for (const lead of incoming) {
+    try {
+      const result = await executeTool(
+        'approve_outreach_lead',
+        {
+          channelId: lead?.channelId,
+          channelName: lead?.channelName,
+          email: lead?.email,
+          outreachType,
+        },
+        { serviceAccount: sa, sheetId: resolved.googleSheetId, youtubeApiKey: resolved.youtubeApiKey }
+      );
+      if (result.ok) {
+        const data = result.data as any;
+        approved.push({
+          channelId: String(lead?.channelId || ''),
+          channelName: String(lead?.channelName || ''),
+          leadId: String(data?.leadId || ''),
+        });
+      } else {
+        failed.push({
+          channelId: String(lead?.channelId || ''),
+          channelName: String(lead?.channelName || ''),
+          error: (result.data as any)?.error || 'Approval failed.',
+        });
+      }
+    } catch (err: any) {
+      failed.push({
+        channelId: String(lead?.channelId || ''),
+        channelName: String(lead?.channelName || ''),
+        error: err?.message || 'Approval failed.',
+      });
+    }
+  }
+
+  res.json({ success: true, outreachType, approved, failed });
+});
+
+// Removes one lead from the approved queue (does not send or unsend anything).
+app.post('/api/outreach/remove', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa || !resolved.googleSheetId) {
+    return res.status(400).json({ success: false, error: 'Google Sheet is not configured yet.' });
+  }
+  const leadId = String(req.body?.leadId || '').trim();
+  if (!leadId) {
+    return res.status(400).json({ success: false, error: 'leadId is required.' });
+  }
+  try {
+    const removed = await removeFromQueue(sa, resolved.googleSheetId, leadId);
+    if (!removed) {
+      return res.status(404).json({ success: false, error: 'That lead is no longer in the queue.' });
+    }
+    res.json({ success: true, removed: leadId });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Could not remove that lead.' });
+  }
 });
 
 // Drains one due email. Called by the UI (manual "run now") and by cron.

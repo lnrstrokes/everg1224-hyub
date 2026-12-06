@@ -271,6 +271,8 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
   const channelId = String(args.channelId || '').trim();
   const channelName = String(args.channelName || '').trim();
   const email = String(args.email || '').trim();
+  // "inbox" = email outreach (default), "comment" = comment-section outreach.
+  const outreachType = String(args.outreachType || 'inbox').toLowerCase() === 'comment' ? 'comment' : 'inbox';
 
   if (!channelId && !channelName) {
     return { ok: false, data: { error: 'channelId or channelName is required.' } };
@@ -320,7 +322,7 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
     Number(match.Last_3_Total_Views) || 0,
     'FALSE',
     new Date().toISOString(),
-    'queued',
+    outreachType === 'comment' ? 'comment' : 'queued',
     '',
     '',
   ];
@@ -347,7 +349,7 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
       channelId: match.Channel_ID || channelId,
       channelName: match.Channel_Name || channelName,
       status: 'queued',
-      note: 'Queued. The sender will process at most 5 per day with a 15–45 minute randomised delay.',
+      note: 'Queued. The sender will process at most 15 per day with a 15–45 minute randomised delay.',
     },
   };
 }
