@@ -35,7 +35,7 @@ import {
   setAdminAuthToken,
   setOnAuthRequiredHandler,
 } from './utils/apiFetch';
-import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal } from './utils/intelligence';
+import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
@@ -835,10 +835,13 @@ export default function App() {
       const matchDate = matchesDateWindow(m.daysSincePublished, params.dateWindow);
       const matchCat = params.category && params.category !== 'All Categories' ? m.category === params.category : true;
       if (!matchDate || !matchCat) return false;
-      const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+      const reclassified = reclassifyExcludedToUnsponsored(m.brand, m.type, m.hasAdsOrMonetization);
+      const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
+      const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
+      const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
       if (params.reportType === 'untapped_evergreen') return signal === 'unsponsored';
       if (params.reportType === 'competitor_spend') {
-        return isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+        return isCommercialSignal(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
       }
       return true;
     });

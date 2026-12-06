@@ -11,6 +11,7 @@ import {
   EARLY_LAUNCH_GUARDRAIL,
   BrandSanitizationAudit,
 } from './intelligence';
+import { reclassifyExcludedToUnsponsored } from './exclusionList';
 
 export type VisualTemplateId =
   | 'market_overview'
@@ -276,7 +277,10 @@ export function computeCommercialBreakdown(report: SavedReport): CommercialBreak
 
   for (const m of mentions) {
     const views = m.viewCount || 0;
-    const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
+    const reclassified = reclassifyExcludedToUnsponsored(m.brand, m.type, m.hasAdsOrMonetization);
+    const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
+    const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
+    const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
     if (signal === 'unsponsored') {
       cleanCount += 1;
       cleanViews += views;
@@ -1556,7 +1560,10 @@ export function buildXThreadVisualPack(report: SavedReport): XThreadSlide[] {
       mention: topEvidence,
       caption: topEvidence
         ? (() => {
-            const sig = normalizeSignalType(topEvidence.type, topEvidence.hasAdsOrMonetization);
+                          const reclassified = reclassifyExcludedToUnsponsored(topEvidence.brand, topEvidence.type, topEvidence.hasAdsOrMonetization);
+              const cleanedType = reclassified.isExcluded ? reclassified.type : topEvidence.type;
+              const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : topEvidence.hasAdsOrMonetization;
+              const sig = normalizeSignalType(topEvidence.type, topEvidence.hasAdsOrMonetization);
             const code = sanitizePromoCode(topEvidence.code);
             return `5/ Verifiable commercial evidence: ${topEvidence.channelName} (${(
               topEvidence.viewCount || 0
