@@ -167,7 +167,7 @@ export function formatExactSharePct(part: number, total: number): string {
   const pct = (part / total) * 100;
   if (pct < 0.05) return '<0.1%';
   if (pct < 1) return `${pct.toFixed(1)}%`;
-  return `${Math.round(pct)}%`;
+  return `${Math.floor(pct)}%`;
 }
 
 export function computeCommercialBreakdown(report: SavedReport): CommercialBreakdownStats {
@@ -572,7 +572,7 @@ export function buildHardenedQaReportPackage(
           stats.donationCount > 0 ? `, ${stats.donationCount} donation/tip links (non-commercial)` : ''
         }, and ${stats.cleanCount} Clean Videos (${stats.cleanInMonetizedCount} within monetized channels, ${
           stats.cleanInUntappedCount
-        } on unmonetized/fully untapped channels). ${disclaimer}`;
+        } on unmonetized/fully untapped channels). Actionable Clean Inventory excludes institutional channels and high-risk critique videos. ${disclaimer}`;
 
   const signalBreakdown = `Mutually exclusive primary signal per video (sponsored_video > ad_read > affiliate > donation > unsponsored; zero double-counting): sponsored_video = ${stats.sponsoredCount} videos (${formatCompactNumber(
     stats.sponsoredViews
