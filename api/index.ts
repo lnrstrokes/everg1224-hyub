@@ -27,6 +27,13 @@ import {
   processOutreachQueue,
   readQueue,
 } from '../lib/outreach.js';
+import {
+  buildCanonicalReport,
+  assertCanonicalConsistency,
+  renderReportMarkdown,
+  classifyLead,
+  canonicalToFacts,
+} from '../src/report/canonical.js';
 
 try {
   dotenv.config();
@@ -2992,113 +2999,55 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
     })
     .join('\n');
 
-  const fallbackMd = `# ${reportTitle || `Intel Engine v3 Audit: ${query || 'YouTube Intelligence'}`}
+  // --- CANONICAL REPORT (single source of truth) ---------------------------
+  // Everything below — card, executive summary, body, consistency table,
+  // appendix, outreach list — is rendered from ONE object built here, once.
+  // No layer recomputes a count, so the card and the body cannot diverge.
+  const canonical = buildCanonicalReport({
+    mentions: sanitizedMentions.map((m: any) => ({
+      videoId: String(m.videoId || ''),
+      channelId: m.channelId,
+      channelName: String(m.channelName || 'Unknown channel'),
+      videoTitle: m.videoTitle,
+      viewCount: m.viewCount === null || m.viewCount === undefined ? null : Number(m.viewCount),
+      daysSincePublished: m.daysSincePublished,
+      publishedAt: m.publishedAt || m.verifiedAt || null,
+      signal: (m.signal || 'unsponsored') as any,
+      brand: m.sanitizedBrand,
+      code: m.code,
+      qaNote: m.qaNote,
+      verifiedAt: m.verifiedAt,
+    })),
+    leads,
+    query,
+    reportTitle,
+    capturedAtUtc: utcStamp,
+    searchConfig,
+    reportVersion: (req.body?.reportVersion || 'v1') as any,
+    pinnedVideoIds: Array.isArray(req.body?.pinnedVideoIds) ? req.body.pinnedVideoIds : undefined,
+    recapture: Boolean(req.body?.recapture),
+  });
 
-*${disclaimer}*
-
-## 1. Executive Summary
-- **Headline Finding**: ${commercialCount} of ${sanitizedMentions.length} videos carried a commercial signal${
-    donationVideos.length > 0 ? ` (${donationVideos.length} carried non-commercial donation/tip links)` : ''
-  }; ${cleanVideos.length} were Clean Videos (${cleanInMonetized.length} within monetized channels, ${cleanInUntapped.length} on unmonetized/fully untapped channels).
-- **Scope Boundary**: ${scopeLine}
-- **Channel Definition**: *Monetized Channel = channel with ≥1 commercial signal (sponsored_video, ad_read, affiliate) detected across any audited video.*
-- **Channels Audited**: ${leads.length} · **Videos Analyzed**: ${sanitizedMentions.length} · **Snapshot Views**: ${fmt(totalViews)} ${sourceTag('videos.list statistics.viewCount')}
-- **Sample Caveat**: ${sampleCaveat}
-- **Concentration**: ${concentrationLine}
-
-## 2. Signal Breakdown (Mutually Exclusive)
-- **Paid Placement (\`sponsored_video\`)**: ${sponsoredVideos.length} videos · ${sponsoredViews.toLocaleString()} Snapshot Views
-- **Ad Read Mention (\`ad_read\`)**: ${adReadVideos.length} videos · ${adReadViews.toLocaleString()} Snapshot Views
-- **Affiliate URL (\`affiliate\`)**: ${affiliateVideos.length} videos · ${affiliateViews.toLocaleString()} Snapshot Views${
-    donationVideos.length > 0
-      ? `\n- **Creator Support (\`donation\` — Non-Commercial)**: ${donationVideos.length} videos · ${donationViews.toLocaleString()} Snapshot Views`
-      : ''
+  // A report that fails these checks is never published.
+  try {
+    assertCanonicalConsistency(canonical);
+  } catch (err: any) {
+    return res.status(500).json({
+      error: 'Report consistency check failed — the report was not published.',
+      failures: err?.failures || [String(err?.message || err)],
+    });
   }
-- **Clean Video (\`unsponsored\`)**: ${cleanVideos.length} videos · ${cleanViews.toLocaleString()} Snapshot Views — split into **${cleanInMonetized.length} videos on ${new Set(
-    cleanInMonetized.map((m: any) => String(m.channelId || m.channelName || '').trim().toLowerCase())
-  ).size} monetized channel(s)** (${cleanInMonetizedViews.toLocaleString()} views) and **${cleanInUntapped.length} videos on ${untappedChannelCount} untapped channel(s)** (${cleanInUntappedViews.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
 
-## 3. Top Brands (Sanitized)
-*Verified external commercial sponsors & affiliate brands (donation links, self-promotions, and parsing artifacts excluded).*
-${topBrandsText || '- No verified external brand names extracted in this sample.'}${manualVerifyBrandLine}
-
-## 4. Clean Video Spotlight
-*Disclaimer: Text-based signals only; visual/verbal placements not detected. Brand-owned SaaS vendor channels excluded from clean placement candidates.*
-*Concentration & age: ${cleanConcentrationLine}*
-${cleanSpotlightText || '- No Clean Videos (`unsponsored`) in this selection.'}
-
-## 5. Cross-Niche Opportunities (Hypothesis — Not Measured Here)
-- **Not measured in this snapshot**: the audited sample covers only "${query || reportTitle || 'this query'}". No adjacent-vertical videos were captured, so this report claims no cross-niche inventory, view volume, or arbitrage value.
-- **Before it can be pitched**: run a separate search in the target vertical, audit it with these same rules, and report its own counts. Until then this section is a hypothesis, not a finding.
-
-## 6. Last-Three-Upload Consistency
-*Advisory signal. It adjusts ranking by at most ±6 points and never removes a channel from the results.*
-- **Channels analysed**: ${channelsWithLastThree.length} of ${leads.length} ${sourceTag('playlistItems.list + videos.list')}
-- **Consistent across all three uploads**: ${consistentChannels.length}
-- **Single-video dependent**: ${singleVideoChannels.length}
-- **Insufficient data (not penalised)**: ${insufficientChannels.length}
-
-| Channel | Consistency | Videos above threshold | Threshold (views) | Top video share | Score adj. |
-|---|---|---|---|---|---|
-${lastThreeRows || '| — | n/a | n/a | n/a | n/a | n/a |'}
-
-## 7. Data Gaps & Missing Values
-${dataGaps.map((g) => `- ${g}`).join('\n')}
-
-## 8. Methodology & Definitions
-**Data source.** YouTube Data API v3 (\`search.list\`, \`videos.list\`, \`channels.list\`, \`playlistItems.list\`, \`commentThreads.list\`). Snapshot captured ${utcStamp}. Views and metadata are dynamic and will change after capture.
-
-**Search parameters.** ${searchConfigLine} A different order (relevance vs. date vs. view count) or date window selects a different sample: two reports built from different configurations are different products, not contradictory measurements of the same market.
-
-**Metric definitions.**
-- **Snapshot Views** = \`statistics.viewCount\` at capture time. Not lifetime-normalised.
-- **Avg Daily Views (Lifetime)** = Snapshot Views ÷ days since publication. A lifetime average, not a current rate.
-- **Velocity reconciliation** = Avg Daily Views (Lifetime) is recomputed from this snapshot's own views ÷ days. A stored daily figure that disagrees by more than 2% is replaced and logged in the QA log, so a row can never show a velocity its own numbers contradict.
-- **Monetized Channel** = channel with ≥1 commercial signal (\`sponsored_video\`, \`ad_read\`, \`affiliate\`) detected across any audited video in this snapshot.
-- **Untapped Channel** = channel with zero commercial signals detected in this snapshot. This is not evidence that the channel has never run a sponsorship — it can be untapped here and monetized in another snapshot.
-- **Clean Video** = no commercial signal detected in title, description, or top comments. Text-only scan; visual/verbal placements are not detected.
-
-**Last-three-upload consistency rule.**
-- The three most recent public uploads are fetched per channel.
-- A video "carries" the channel when its views ≥ 25% of the channel's **mean** views across the sampled uploads. The mean is used rather than the median because with three samples the median is the middle video, which would let a single viral video mask two dead ones.
-- Independent guard: if one video holds more than 70% of the sampled views, the channel is **Single-video dependent** regardless of the threshold count.
-- 3 of 3 above threshold → **Consistent** (+6). 2 of 3 → **Mixed** (+2). 0–1 of 3, or top-share > 70% → **Single-video dependent** (−6).
-- Fewer than three uploads, or hidden statistics → **Insufficient data** (0 adjustment, channel not penalised).
-- The adjustment is bounded to ±6 points and is additive only. It never filters a channel out.
-
-**Signal classification.** Mutually exclusive, in precedence order: \`sponsored_video\` > \`ad_read\` > \`affiliate\` > \`donation\` > \`unsponsored\`. Donation/tip links are non-commercial and reported separately. Gear-shop links (\`amzn.to\`, \`amazon.\`, \`geni.us\`, \`shareasale.com\`) are creator kit lists, not placements, and are excluded from signal counts and the brand table. Creator-owned products (own book/course) are self-promotion and excluded from the commercial split.
-
-**Known limitations.**
-- Text-based detection only; spoken or on-screen placements without a description/comment trace are missed.
-- YouTube API quota limits the number of channels analysed per run (last-three pass capped at 25 channels).
-- Subscriber counts are rounded by YouTube and may be hidden.
-- No financial figures (spend, CPM, budget) are estimated or implied anywhere in this report.
-
-## 9. Data QA Log
-- **Zero Financial Claims**: Removed "spend"/"budget"/"CPM" pitch claims; replaced with Commercial Activity, Signal Density, and less saturated placement inventory.
-- **Metric Labels Standardized**: Used "Snapshot Views" and "Avg Daily Views (Lifetime)" (\`Snapshot Views ÷ Days Since Published\`); enforced \`Day-1 spike; sustained rate unknown (<7d old)\` for videos under 7 days old.
-- **Brand Detection Audit**: ${reconciledAuditLine}
-${qaNotes.length > 0 ? qaNotes.map((n) => `- **Filter Action**: ${n}`).join('\n') : '- **Filter Action**: Applied domain prefix stripping, promo dictionary filtering, donation separation, and self-promotion exclusion.'}
-
-## 10. Provenance Appendix
-All ${sanitizedMentions.length} analysed videos are listed below — not a truncated sample — each traceable to its video ID and API endpoint at the capture timestamp.
-
-| Channel | Video ID | Snapshot Views | Published | Source |
-|---|---|---|---|---|
-${provenanceRows || '| — | — | n/a | n/a | n/a |'}
-
-## 11. Visual Cards & Audited Ledger
-Open **Report Visual Studio** below to export Rule 7 compliant PNG cards (API SNAPSHOT badge, #F1F5F9 / #CBD5E1 typography, single-metric bars).
-
-${factualSummary}`;
+  const fallbackMd = renderReportMarkdown(canonical);
 
   // The report is returned exactly as generated above. No model rewrite: a
   // model restating numbers is how a fabricated figure reaches a brand deck.
   return res.json({
     success: true,
     reportMarkdown: fallbackMd,
-    // The sanitized record set is returned so the saved report, its cards, and
-    // this markdown all count the same videos the same way.
+    // The canonical object is returned so the saved report, its cards, its
+    // markdown and the outreach list all render from the SAME numbers.
+    canonical,
     mentions: sanitizedMentions,
     generatedBy: 'deterministic',
     capturedAtUtc: utcStamp,
@@ -3339,7 +3288,7 @@ app.post('/api/chat', requireAdminAuth, async (req, res) => {
 /* ========================================================================== */
 
 app.post('/api/factcheck', requireAdminAuth, async (req, res) => {
-  const { text, image, imageMimeType } = req.body || {};
+  const { text, image, imageMimeType, canonical } = req.body || {};
   const reportText = typeof text === 'string' ? text.slice(0, 200_000) : '';
   const imageData = typeof image === 'string' ? image.trim() : '';
 
@@ -3361,8 +3310,16 @@ app.post('/api/factcheck', requireAdminAuth, async (req, res) => {
   }
 
   try {
-    const rows = await readSheetObjects(sa, resolved.googleSheetId, TABS.analytics);
-    const facts = buildCanonicalFacts(rows, TABS.analytics);
+    // When the caller supplies the canonical object, the auditor checks the
+    // report against the SAME numbers the report was built from. Only when it
+    // is absent do we fall back to a fresh sheet read.
+    let facts;
+    if (canonical && typeof canonical === 'object' && Array.isArray(canonical.appendix)) {
+      facts = canonicalToFacts(canonical as any, TABS.analytics);
+    } else {
+      const rows = await readSheetObjects(sa, resolved.googleSheetId, TABS.analytics);
+      facts = buildCanonicalFacts(rows, TABS.analytics);
+    }
 
     // Image text comes from OCR, so it is only a source of claims; the verdict
     // is decided by comparing those claims to the sheet, never by the model.
@@ -3471,8 +3428,18 @@ app.get('/api/outreach/leads', requireAdminAuth, async (_req, res) => {
     const queue = await readQueue(sa, resolved.googleSheetId);
     const queuedIds = new Set(queue.map((q) => q.channelId));
 
+    // Same classifier the report uses, so a creator cannot be "clean" in the
+    // report and "monetized" in the outreach queue.
     const leads = analytics
-      .filter((r) => String(r.Is_Institutional).toUpperCase() !== 'TRUE')
+      .filter(
+        (r) =>
+          classifyLead({
+            channelName: r.Channel_Name || '',
+            channelId: r.Channel_ID || '',
+            signal: r.Signal || r.Primary_Signal || 'unsponsored',
+            isInstitutionalFlag: r.Is_Institutional,
+          }) === 'clean_non_institutional'
+      )
       .map((r) => ({
         channelId: r.Channel_ID || '',
         channelName: r.Channel_Name || '',
