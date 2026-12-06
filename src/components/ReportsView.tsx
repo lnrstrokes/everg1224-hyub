@@ -24,6 +24,7 @@ import {
   computeDualProductComparison,
   ChannelOpportunityRow,
   OpportunitySegment,
+  isCommercialSignal,
 } from '../utils/intelligence';
 import { ReportVisualStudio } from './ReportVisualStudio';
 import { formatApiTimestampUtc, isHistoricalSnapshot } from '../utils/visualGenerator';
@@ -549,6 +550,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span>
                         {rep.channelsCount} ch · {rep.videosCount} vid · {formatViews(rep.totalViews)} views
                       </span>
+                      {rep.reportCategory && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/20">
+                          {rep.reportCategory}
+                        </span>
+                      )}
                       <span>{rep.createdAt.substring(0, 10)}</span>
                     </div>
                   </button>
@@ -755,6 +761,34 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               </div>
 
+              {/* Commercial Opportunity Gap Analysis */}
+              {activeReport.reportType === 'competitor_spend' || activeReport.reportCategory === 'Commercial Activity' && (
+                <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5 sm:p-6 mt-4">
+                  <h3 className="text-sm font-bold text-emerald-400 uppercase tracking-wider mb-3">Commercial Opportunity Gap Analysis</h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase font-medium">Classified Videos</div>
+                      <div className="text-sm font-medium text-white">{activeReport.mentions.filter((m) => isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)).length}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase font-medium">No-Signal Videos</div>
+                      <div className="text-sm font-medium text-white">{activeReport.mentions.length - activeReport.mentions.filter((m) => isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)).length}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase font-medium">Signal Density</div>
+                      <div className="text-sm font-medium text-emerald-400">{activeReport.mentions.length > 0 ? Math.round((activeReport.mentions.filter((m) => isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)).length / activeReport.mentions.length) * 100) : 0}%</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 uppercase font-medium">Avg Views / Video</div>
+                      <div className="text-sm font-medium text-white">{formatViews(activeReport.totalViews / Math.max(1, activeReport.mentions.length))}</div>
+                    </div>
+                  </div>
+                  <p className="mt-3 text-xs text-slate-500">
+                    Commercial signal density represents detected public evidence, not verified advertiser expenditure. No detected commercial signal does not establish that a channel is unmonetised.
+                  </p>
+                </div>
+              )}
+
               {/* Briefing Body */}
               <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6">
                 {renderSafeMarkdown(activeReport.markdown)}
@@ -774,6 +808,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         </div>
                         <div className="text-xs text-slate-400 mt-0.5">
                           Brand: {m.brand} · {(m.viewCount || 0).toLocaleString()} views · {m.verifiedAt}
+                          {m.evidenceStatus && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[9px] font-bold border bg-blue-500/15 text-blue-300 border-blue-500/30">
+                              {m.evidenceStatus}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <a

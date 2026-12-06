@@ -70,6 +70,16 @@ export interface Lead {
   hasAdsOrMonetization?: boolean;
   isUntappedEvergreen?: boolean;
   evergreenScore?: number;
+  creatorOpportunityScore?: number;
+  opportunityBreakdown?: {
+    recentActivity: 'ACTIVE' | 'ACTIVE_LOW' | 'INACTIVE' | 'UNKNOWN';
+    lifetimeAttention: 'HIGH' | 'MODERATE' | 'LOW' | 'UNKNOWN';
+    publishingConsistency: 'CONSISTENT' | 'IRREGULAR' | 'UNKNOWN';
+    categoryRelevance: 'HIGH' | 'MODERATE' | 'LOW' | 'UNKNOWN';
+    commercialHistory: 'ACTIVE' | 'NONE' | 'UNKNOWN';
+    contactAvailability: 'EMAIL' | 'LINKEDIN' | 'NONE' | 'UNKNOWN';
+    brandSuitability: 'SUITABLE' | 'PARTIAL' | 'UNSUITABLE' | 'UNKNOWN';
+  };
   topVideoId?: string;
   topVideoTitle?: string;
   topVideoUrl?: string;
@@ -109,6 +119,9 @@ export interface Mention {
   snippet: string;
   location: string;
   verifiedAt: string;
+  /** Evidence status: OBSERVED / INFERRED / VERIFIED / UNKNOWN / NOT DETECTED. 
+   * Automated detection ≠ human verification. Not equated with UNMONETISED. */
+  evidenceStatus?: 'OBSERVED' | 'INFERRED' | 'VERIFIED' | 'UNKNOWN' | 'NOT DETECTED';
   viewCount?: number;
   dailyViews?: number;
   daysSincePublished?: number;
@@ -124,11 +137,32 @@ export interface SavedReport {
   title: string;
   category: string;
   reportType: 'full_market' | 'untapped_evergreen' | 'competitor_spend' | 'custom_selection';
+  /** Human-friendly report category label (for display). */
+  reportCategory?: 'Full Market' | 'Commercial Activity' | 'Untapped Evergreen' | 'Custom';
+  /** Unique report ID (same as id, retained for explicit lineage). */
+  reportId?: string;
+  /** Parent dataset ID, where reports are generated from the same dataset. */
+  parentDatasetId?: string;
+  /** Report generation timestamp (UTC). */
+  generationTimestampUtc?: string;
+  /** Source snapshot timestamp — when the source data was captured. */
+  sourceSnapshotTimestamp?: string;
+  /** Search category/query that generated this report. */
+  searchCategory?: string;
+  /** Number of unique channels in this report's dataset. */
+  uniqueChannels?: number;
+  /** Number of unique videos in this report's dataset. */
+  uniqueVideos?: number;
+  /** Total snapshot views across all videos in this report. */
+  totalSnapshotViews?: number;
+  /** Classification methodology/version used to build this report. */
+  classificationMethodologyVersion?: string;
   createdAt: string;
   channelsCount: number;
   videosCount: number;
   totalViews: number;
   estMonthlyReach: number;
+  recentViews7d?: number;
   markdown: string;
   leads: Lead[];
   mentions: Mention[];
