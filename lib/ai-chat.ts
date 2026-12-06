@@ -210,9 +210,20 @@ async function runGemini(
 
       // Echo the model's tool-call turn back into the conversation, then append
       // each function response. Without this the model loses the thread.
+      //
+      // Send the parts back exactly as received: Gemini thinking models attach a
+      // `thoughtSignature` to them and reject the *next* request with 400
+      // INVALID_ARGUMENT ("Function call is missing a thought_signature in
+      // functionCall parts") when those parts are rebuilt from
+      // `response.functionCalls`, which drops the signature. That is why the
+      // first tool round succeeded and the follow-up failed, e.g. right after
+      // create_google_sheet_headers wrote its 19 headers.
+      const rawParts: any[] = response?.candidates?.[0]?.content?.parts || [];
       contents.push({
         role: 'model',
-        parts: calls.map((c: any) => ({ functionCall: { name: c.name, args: c.args || {} } })),
+        parts: rawParts.some((p: any) => p?.functionCall)
+          ? rawParts
+          : calls.map((c: any) => ({ functionCall: { name: c.name, args: c.args || {} } })),
       });
 
       const responseParts: any[] = [];
@@ -226,6 +237,8 @@ async function runGemini(
         });
         responseParts.push({
           functionResponse: {
+            // Echo the call id when present so parallel calls are matched.
+            ...(call.id ? { id: call.id } : {}),
             name: call.name,
             response: toolResult.ok ? { result: toolResult.data } : { error: (toolResult.data as any)?.error },
           },
