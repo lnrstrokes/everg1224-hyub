@@ -747,7 +747,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="text-xl font-black text-white mt-1">{formatViews(activeReport.totalViews)}</div>
                 </div>
                 <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4">
-                  <div className="text-[11px] text-slate-400 font-medium">30d Lifetime Projection</div>
+                  <div className="text-[11px] text-slate-400 font-medium">30d Projected Views (at lifetime avg)</div>
                   <div className="text-xl font-black text-emerald-400 font-mono tabular-nums mt-1">
                     {formatViews(activeReport.estMonthlyReach)}
                   </div>

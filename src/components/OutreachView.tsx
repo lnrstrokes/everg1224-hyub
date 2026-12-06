@@ -536,7 +536,7 @@ export const OutreachView: React.FC<OutreachViewProps> = ({
             </div>
 
             <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-5">
-              <div className="text-xs font-medium text-slate-400 uppercase">30d Lifetime Projection</div>
+              <div className="text-xs font-medium text-slate-400 uppercase">30d Projected Views (at lifetime avg)</div>
               <div className="text-2xl sm:text-3xl font-black text-white mt-1.5">
                 {formatViews(brandAnalytics.estMonthlyViews)}
               </div>
