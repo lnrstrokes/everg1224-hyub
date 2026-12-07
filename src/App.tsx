@@ -24,6 +24,7 @@ import { QueueView } from './components/QueueView';
 import { StrategyView } from './components/StrategyView';
 import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
+import { AudienceIntelView } from './components/AudienceIntelView';
 import { SettingsView } from './components/SettingsView';
 import { ChatView } from './components/ChatView';
 import { OutreachApprovalView } from './components/OutreachApprovalView';
@@ -966,6 +967,14 @@ export default function App() {
                 showToast(`Shareable summary for "${rep.title}" copied to clipboard!`);
               });
             }}
+            onNotify={showToast}
+          />
+        )}
+        {currentTab === 'intel' && (
+          <AudienceIntelView
+            leads={leads}
+            mentions={mentions}
+            lastQuery={lastQuery}
             onNotify={showToast}
           />
         )}
