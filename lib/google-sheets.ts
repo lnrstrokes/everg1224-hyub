@@ -231,6 +231,32 @@ export async function ensureSheetTab(
   return newSheetId;
 }
 
+/**
+ * Ensures a tab exists AND its header row contains every expected column.
+ *
+ * Existing sheets were created before new columns were added; appending rows
+ * with more values than headers would silently drop the extra values because
+ * readSheetObjects keys by the header row. This extends the header row in place
+ * (old columns keep their position and data) before any append.
+ */
+export async function ensureSheetHeaders(
+  sa: ServiceAccount,
+  spreadsheetId: string,
+  tab: string,
+  headers: string[]
+): Promise<void> {
+  await ensureSheetTab(sa, spreadsheetId, tab, headers);
+
+  const range = `${quoteTab(tab)}!1:1`;
+  const json = await sheetsFetch(sa, `/${spreadsheetId}/values/${encodeURIComponent(range)}`);
+  const existing = (json?.values?.[0] || []).map((h: unknown) => String(h || '').trim());
+  const alreadyComplete =
+    existing.length >= headers.length && headers.every((h, i) => existing[i] === h);
+  if (alreadyComplete) return;
+
+  await updateRange(sa, spreadsheetId, `${quoteTab(tab)}!A1`, [headers]);
+}
+
 /** Overwrites a range starting at the given A1 anchor. */
 export async function updateRange(
   sa: ServiceAccount,

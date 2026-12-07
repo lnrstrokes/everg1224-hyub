@@ -3,7 +3,6 @@ import dotenv from 'dotenv';
 import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import {
-  HARD_MAX_DAILY_EMAILS,
   clearAdminCredential,
   isMaskedValue,
   loadAdminCredential,
@@ -20,14 +19,7 @@ import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from '../li
 import { buildCanonicalFacts, runFactCheck } from '../lib/factcheck.js';
 import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
 import { readSheetObjects } from '../lib/google-sheets.js';
-import {
-  MAX_DELAY_MINUTES,
-  MIN_DELAY_MINUTES,
-  countSentToday,
-  processOutreachQueue,
-  readQueue,
-  removeFromQueue,
-} from '../lib/outreach.js';
+import { readQueue, removeFromQueue } from '../lib/outreach.js';
 import {
   buildCanonicalReport,
   assertCanonicalConsistency,
@@ -2139,133 +2131,6 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
 });
 
 // Generate tailored Cold Outreach Comment Section Draft
-app.post('/api/ai/comment-draft', requireAdminAuth, async (req, res) => {
-  const { channelName, videoTitle, detectedBrand, snippet, offerContext = 'sponsor partnership', hasAds = true } = req.body || {};
-  if (!channelName || !videoTitle) {
-    return res.status(400).json({ error: 'channelName and videoTitle are required.' });
-  }
-
-  const keys = await resolveKeys(req);
-  const ai = getGeminiClient(keys.geminiKey);
-  if (!ai) {
-    return res.json({
-      success: true,
-      draft: buildCommentDraft(channelName, videoTitle, detectedBrand || '', Boolean(hasAds)),
-    });
-  }
-
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Write a natural, concise, non-spammy cold outreach YouTube comment (max 3 sentences, under 440 characters) that I can copy and paste directly into the comment section of this exact video:
-- Channel: ${channelName}
-- Video Title: ${videoTitle}
-- Detected Sponsor/Brand in Video: ${detectedBrand || 'None (No ads detected)'}
-- Has Existing Ads/Monetization: ${hasAds ? 'Yes' : 'No (Untapped evergreen video)'}
-- Context Snippet: ${snippet || 'N/A'}
-- My Outreach Goal: ${offerContext}
-
-Rules:
-- Sound like a genuine human who watched the video.
-- Reference the video title or topic naturally.
-- If no ads/sponsors were detected, explicitly inform them of our intention to add their channel to our vetted roster of creators eligible for paid brand sponsorship earnings.
-- Include a soft, respectful CTA asking where to send details (NO URLs/links, so YouTube does not filter as spam).
-- Output ONLY the plain comment text.`,
-    });
-    rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
-    const draft =
-      (response.text || '').trim() || buildCommentDraft(channelName, videoTitle, detectedBrand || '', Boolean(hasAds));
-    res.json({ success: true, draft });
-  } catch {
-    res.json({
-      success: true,
-      draft: buildCommentDraft(channelName, videoTitle, detectedBrand || '', Boolean(hasAds)),
-    });
-  }
-});
-
-// Brand Pitch Generator (Intel Engine v3 — Zero Financial Claims + Cross-Niche Arbitrage)
-app.post('/api/ai/brand-pitch', requireAdminAuth, async (req, res) => {
-  const {
-    targetBrand = 'Growth Partner',
-    category = 'All Categories',
-    untappedCount = 0,
-    untappedTotalViews = 0,
-    competitorBrandsSummary = '',
-    sampleCreators = [],
-    capturedAtUtc = `${new Date().toISOString().replace('T', ' ').substring(0, 16)} UTC`,
-  } = req.body || {};
-
-  const disclaimer = `Snapshot captured via YouTube API on ${capturedAtUtc}. Views and metadata are dynamic and will change.`;
-  const creatorLines = Array.isArray(sampleCreators)
-    ? sampleCreators
-        .slice(0, 8)
-        .map(
-          (c: any) =>
-            `- ${c.channelName} ("${c.videoTitle}" — ${Number(c.viewCount || 0).toLocaleString()} Snapshot Views | Avg Daily Views (Lifetime): ${Number(
-              c.dailyViews || 0
-            ).toLocaleString()} | ${c.videoUrl})`
-        )
-        .join('\n')
-    : '';
-
-  const fallbackPitch = `Subject: Cross-Niche Clean Video Inventory in ${category} (${Number(untappedTotalViews).toLocaleString()} Snapshot Views)
-
-Hi ${targetBrand} Partnerships Team,
-
-We audited high-traffic YouTube creators across ${category} and identified an unsaturated placement opportunity for ${targetBrand}:
-
-1. Competitor Commercial Activity Benchmark:
-${competitorBrandsSummary || 'Brands in saturated AI verticals are clustering around the same subset of monetized channels.'}
-
-2. Cross-Niche Clean Video Arbitrage (${untappedCount} Clean Videos):
-AI brands can acquire attention in unsaturated, high-traffic verticals across less saturated placement inventory than AI-niche videos. We identified ${untappedCount} high-traffic videos with ${Number(
-    untappedTotalViews
-  ).toLocaleString()} cumulative Snapshot Views carrying ZERO detected text-based commercial signals (sponsored_video, ad_read, or affiliate) across titles, descriptions, or top comments (Text-based signals only; visual/verbal placements not detected).
-
-Sample Audited Videos:
-${creatorLines || 'Available upon request in our curated shortlist.'}
-
-${disclaimer}
-
-Would you like us to share the sanitized creator shortlist so ${targetBrand} can test integrations, affiliate links, or pinned-comment placements?
-
-Best regards,
-Creator Intelligence Desk`;
-
-  const keys = await resolveKeys(req);
-  const ai = getGeminiClient(keys.geminiKey);
-  if (!ai) {
-    return res.json({ success: true, pitch: fallbackPitch });
-  }
-
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `You are Intel Engine v3. Write a concise B2B sponsorship outreach email pitching "${targetBrand}" on placing ads, affiliate links, or pinned comments on high-traffic clean YouTube videos using ONLY the factual metrics below:
-- Target Brand: ${targetBrand}
-- Vertical / Niche: ${category}
-- Clean Videos (Zero Text Commercial Signals): ${untappedCount} videos
-- Cumulative Snapshot Views: ${Number(untappedTotalViews).toLocaleString()} Snapshot Views
-- Competitor Commercial Activity Benchmark: ${competitorBrandsSummary || 'N/A'}
-- Sample Videos:\n${creatorLines || 'N/A'}
-
-Mandatory Rules:
-1. ZERO FINANCIAL CLAIMS: Never use "spend", "budget", "CPM", or dollar estimates ("$X"). Use "Commercial Activity", "Monetization Effort", or "Signal Density".
-2. CROSS-NICHE ARBITRAGE: Highlight that AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos. Never claim a non-AI video is "about AI"—explain audience overlap instead.
-3. METRIC LABELS: Label views as "Snapshot Views" and daily averages as "Avg Daily Views (Lifetime)". For videos <7 days old, note "Day-1 spike; sustained rate unknown (<7d old)".
-4. TEXT-ONLY SCAN CAVEAT: State that clean videos have zero text-based commercial signals detected (visual/verbal placements not detected).
-5. MANDATORY DISCLAIMER: Include verbatim: "${disclaimer}"
-6. Keep under 240 words with a clear CTA to review the sanitized creator shortlist.`,
-    });
-    rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
-    res.json({ success: true, pitch: (response.text || '').trim() || fallbackPitch });
-  } catch {
-    res.json({ success: true, pitch: fallbackPitch });
-  }
-});
-
-// Unique Article & Social Media Outreach Generator from Selected Report (Intel Engine v3)
 app.post('/api/reports/repurpose', requireAdminAuth, async (req, res) => {
   const {
     reportTitle = 'YouTube Commercial Activity Intelligence Report',
@@ -2344,15 +2209,6 @@ ${mentions
 
 6/ Scope: top ${videosCount} results in "${category}" (not representative of entire YouTube).
 ${disclaimer}`,
-    social_outreach: `Hey [Name] — I audited a YouTube API snapshot of ${videosCount} videos (${Number(
-      totalViews
-    ).toLocaleString()} Snapshot Views across ${channelsCount} channels) in "${category}"${
-      customAngle ? ` focusing on ${customAngle}` : ''
-    }.
-
-We partitioned mutually exclusive Commercial Signals (sponsored_video vs. ad_read vs. affiliate), isolated donation/tip links, and identified Clean Videos (text-based signals only; visual/verbal placements not detected). AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos.
-
-(${disclaimer}) Want the sanitized shortlist?`,
   };
 
   const keys = await resolveKeys(req);
@@ -2371,8 +2227,6 @@ We partitioned mutually exclusive Commercial Signals (sponsored_video vs. ad_rea
       'Write a crisp LinkedIn post (180–260 words) highlighting mutually exclusive signal types, clean videos (monetized vs. untapped channels), and cross-niche arbitrage.',
     x_thread:
       'Write a 5–7 tweet X/Twitter thread numbered 1/, 2/, etc., unpacking the audited Commercial Signals and Clean Video arbitrage without financial claims.',
-    social_outreach:
-      'Write 2 non-spammy outreach variations (Variation A: For AI Brands; Variation B: For Clean-Video Creators) grounded strictly in verified findings.',
   };
 
   try {
@@ -2472,110 +2326,6 @@ app.post('/api/ai/query', requireAdminAuth, async (req, res) => {
 });
 
 // Factual OSINT Email Enrichment Route
-app.post('/api/enrich', requireAdminAuth, async (req, res) => {
-  const { channelId, channelName, handle } = req.body || {};
-  if (!channelName) {
-    return res.status(400).json({ error: 'channelName is required.' });
-  }
-
-  const keys = await resolveKeys(req);
-  const task = pushQueueTask('tavily_enrich', 'processing', 'normal', `${channelName} contact email`);
-
-  try {
-    if (keys.tavilyKey) {
-      const tRes = await fetch('https://api.tavily.com/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_key: keys.tavilyKey,
-          query: `"${channelName}" ${handle || ''} business inquiry sponsorship email`,
-          max_results: 5,
-        }),
-      });
-      rateLimits.tavily.current = Math.min(rateLimits.tavily.max, rateLimits.tavily.current + 1);
-      const tData = (await tRes.json()) as any;
-      const combined = (tData.results || []).map((r: any) => `${r.content || ''} ${r.url || ''}`).join(' ');
-      const foundEmails = (combined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []).filter(
-        (e: string) => !e.includes('example.com')
-      );
-      task.status = 'complete';
-      task.completedAt = new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-      if (foundEmails.length > 0) {
-        return res.json({
-          success: true,
-          found: true,
-          channelId,
-          email: foundEmails[0],
-          confidence: 'Verified via Tavily Web Search',
-          queue: apiQueueItems,
-          rateLimits,
-        });
-      }
-      return res.json({
-        success: true,
-        found: false,
-        channelId,
-        email: null,
-        confidence: 'No public business email found via Tavily — use Comment Section Draft instead.',
-        queue: apiQueueItems,
-        rateLimits,
-      });
-    }
-
-    const ai = getGeminiClient(keys.geminiKey);
-    if (!ai) {
-      task.status = 'failed';
-      task.errorMessage = 'No TAVILY_API_KEY or GEMINI_API_KEY configured.';
-      return res.status(400).json({
-        error: 'Configure TAVILY_API_KEY or GEMINI_API_KEY in Settings -> API Keys to run factual contact enrichment.',
-        queue: apiQueueItems,
-      });
-    }
-
-    const gRes = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Find the official public business inquiry or sponsorship email address listed by the YouTube creator "${channelName}" (${handle || ''}). Only return an email if it is explicitly published in verified search results. If none is published, reply "NONE_FOUND".`,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
-    });
-    rateLimits.gemini.current = Math.min(rateLimits.gemini.max, rateLimits.gemini.current + 1);
-    const text = gRes.text || '';
-    const match = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-
-    task.status = 'complete';
-    task.completedAt = new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-    if (match && !text.includes('NONE_FOUND')) {
-      return res.json({
-        success: true,
-        found: true,
-        channelId,
-        email: match[0],
-        confidence: 'Verified via Google Search Grounding',
-        queue: apiQueueItems,
-        rateLimits,
-      });
-    }
-
-    return res.json({
-      success: true,
-      found: false,
-      channelId,
-      email: null,
-      confidence: 'No public email published — use Comment Section Draft on their linked video.',
-      queue: apiQueueItems,
-      rateLimits,
-    });
-  } catch (err: any) {
-    task.status = 'failed';
-    task.errorMessage = err.message || 'Enrichment failed';
-    return res.status(500).json({ error: task.errorMessage, queue: apiQueueItems });
-  }
-});
-
-// Live Fresh Report Synthesis (Intel Engine v3 — 7-Section Structure & Precision Audit)
 app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
   const { query, reportTitle, leads = [], mentions = [], capturedAtUtc, searchConfig = null } =
     req.body || {};
@@ -3146,11 +2896,6 @@ app.post('/api/settings', requireAdminAuth, async (req, res) => {
   if (typeof body.slackWebhook === 'string' && !isMaskedValue(body.slackWebhook)) {
     patch.slackWebhook = body.slackWebhook.trim();
   }
-  if (typeof body.resendApiKey === 'string' && !isMaskedValue(body.resendApiKey)) {
-    patch.resendApiKey = body.resendApiKey.trim();
-  }
-  if (typeof body.fromEmail === 'string') patch.fromEmail = body.fromEmail.trim();
-  if (body.dailyEmailCap !== undefined) patch.dailyEmailCap = Number(body.dailyEmailCap);
 
   const saved = await saveSettings(patch as any);
   if (!saved.ok) {
@@ -3404,23 +3149,12 @@ app.get('/api/outreach/queue', requireAdminAuth, async (_req, res) => {
       success: true,
       configured: false,
       queue: [],
-      sentToday: 0,
-      dailyCap: resolved.dailyEmailCap,
       error: 'Google Sheet is not configured yet.',
     });
   }
   try {
     const queue = await readQueue(sa, resolved.googleSheetId);
-    const sentToday = await countSentToday(sa, resolved.googleSheetId);
-    res.json({
-      success: true,
-      configured: true,
-      queue,
-      sentToday,
-      dailyCap: Math.min(HARD_MAX_DAILY_EMAILS, resolved.dailyEmailCap),
-      minDelayMinutes: MIN_DELAY_MINUTES,
-      maxDelayMinutes: MAX_DELAY_MINUTES,
-    });
+    res.json({ success: true, configured: true, queue });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Could not read outreach queue.' });
   }
@@ -3432,7 +3166,7 @@ app.get('/api/outreach/leads', requireAdminAuth, async (_req, res) => {
   const resolved = await resolveSettings();
   const sa = parseServiceAccount(resolved.googleServiceAccountJson);
   if (!sa || !resolved.googleSheetId) {
-    return res.json({ success: true, configured: false, leads: [], queue: [], sentToday: 0 });
+    return res.json({ success: true, configured: false, leads: [], queue: [] });
   }
   try {
     const analytics = await readSheetObjects(sa, resolved.googleSheetId, TABS.analytics);
@@ -3462,6 +3196,8 @@ app.get('/api/outreach/leads', requireAdminAuth, async (_req, res) => {
         channelId: r.Channel_ID || '',
         channelName: r.Channel_Name || '',
         channelUrl: r.Channel_URL || '',
+        email: r.Email || '',
+        phone: r.Phone || r.Phone_Number || '',
         subscribers: Number(r.Subscribers) || 0,
         lastThreeTotalViews: Number(r.Last_3_Total_Views) || 0,
         consistency: r.Consistency || '',
@@ -3473,22 +3209,14 @@ app.get('/api/outreach/leads', requireAdminAuth, async (_req, res) => {
         alreadyQueued: queuedIds.has(r.Channel_ID || ''),
       }));
 
-    const sentToday = await countSentToday(sa, resolved.googleSheetId);
-    res.json({
-      success: true,
-      configured: true,
-      leads,
-      queue,
-      sentToday,
-      dailyCap: Math.min(HARD_MAX_DAILY_EMAILS, resolved.dailyEmailCap),
-    });
+    res.json({ success: true, configured: true, leads, queue });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Could not read leads.' });
   }
 });
 
-// Approve a single lead into the Outreach_Queue. Mirrors the AI tool so the UI
-// button and the model take exactly the same path.
+// Approve a single lead into the Outreach_Queue (the Approved Contacts list).
+// Mirrors the AI tool so the UI button and the model take exactly the same path.
 app.post('/api/outreach/approve', requireAdminAuth, async (req, res) => {
   const resolved = await resolveSettings();
   const sa = parseServiceAccount(resolved.googleServiceAccountJson);
@@ -3501,7 +3229,8 @@ app.post('/api/outreach/approve', requireAdminAuth, async (req, res) => {
       channelId: req.body?.channelId,
       channelName: req.body?.channelName,
       email: req.body?.email,
-      outreachType: req.body?.outreachType,
+      phone: req.body?.phone,
+      whatsappLink: req.body?.whatsappLink,
     },
     { serviceAccount: sa, sheetId: resolved.googleSheetId, youtubeApiKey: resolved.youtubeApiKey }
   );
@@ -3521,7 +3250,6 @@ app.post('/api/outreach/bulk-approve', requireAdminAuth, async (req, res) => {
     return res.status(400).json({ success: false, error: 'Google Sheet is not configured yet.' });
   }
 
-  const outreachType = String(req.body?.outreachType || 'inbox').toLowerCase() === 'comment' ? 'comment' : 'inbox';
   const incoming = Array.isArray(req.body?.leads) ? req.body.leads.slice(0, 200) : [];
   if (!incoming.length) {
     return res.status(400).json({ success: false, error: 'No leads selected.' });
@@ -3538,7 +3266,8 @@ app.post('/api/outreach/bulk-approve', requireAdminAuth, async (req, res) => {
           channelId: lead?.channelId,
           channelName: lead?.channelName,
           email: lead?.email,
-          outreachType,
+          phone: lead?.phone,
+          whatsappLink: lead?.whatsappLink,
         },
         { serviceAccount: sa, sheetId: resolved.googleSheetId, youtubeApiKey: resolved.youtubeApiKey }
       );
@@ -3565,7 +3294,7 @@ app.post('/api/outreach/bulk-approve', requireAdminAuth, async (req, res) => {
     }
   }
 
-  res.json({ success: true, outreachType, approved, failed });
+  res.json({ success: true, approved, failed });
 });
 
 // Removes one lead from the approved queue (does not send or unsend anything).
@@ -3587,60 +3316,6 @@ app.post('/api/outreach/remove', requireAdminAuth, async (req, res) => {
     res.json({ success: true, removed: leadId });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Could not remove that lead.' });
-  }
-});
-
-// Drains one due email. Called by the UI (manual "run now") and by cron.
-app.post('/api/outreach/process', requireAdminAuth, async (req, res) => {
-  const resolved = await resolveSettings();
-  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
-  if (!sa || !resolved.googleSheetId) {
-    return res.status(400).json({ success: false, error: 'Google Sheet is not configured yet.' });
-  }
-  try {
-    const result = await processOutreachQueue(sa, resolved.googleSheetId, {
-      resendApiKey: resolved.resendApiKey,
-      fromEmail: resolved.fromEmail,
-      dailyCap: resolved.dailyEmailCap,
-      dryRun: Boolean(req.body?.dryRun),
-    });
-    res.json({ success: true, ...result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Outreach processing failed.' });
-  }
-});
-
-// Cron entry point. Vercel Cron calls this with a shared secret header so it
-// cannot be triggered by an anonymous visitor.
-app.get('/api/cron/outreach', async (req, res) => {
-  const secret = (process.env.CRON_SECRET || '').trim();
-  // Fail CLOSED. If CRON_SECRET is not configured the endpoint must refuse to
-  // run, otherwise any anonymous visitor could trigger real outreach emails.
-  if (!secret) {
-    return res.status(503).json({
-      success: false,
-      error: 'CRON_SECRET is not configured; the outreach cron is disabled.',
-    });
-  }
-  const provided = readHeaderString(req, 'authorization').replace(/^Bearer\s+/i, '');
-  if (!safeEqualText(provided, secret)) {
-    return res.status(401).json({ success: false, error: 'Unauthorized cron call.' });
-  }
-
-  const resolved = await resolveSettings();
-  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
-  if (!sa || !resolved.googleSheetId) {
-    return res.json({ success: true, processed: false, reason: 'Not configured.' });
-  }
-  try {
-    const result = await processOutreachQueue(sa, resolved.googleSheetId, {
-      resendApiKey: resolved.resendApiKey,
-      fromEmail: resolved.fromEmail,
-      dailyCap: resolved.dailyEmailCap,
-    });
-    res.json({ success: true, ...result });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Cron outreach failed.' });
   }
 });
 

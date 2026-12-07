@@ -17,14 +17,13 @@ import { defaultStrategyPacks } from './data/mockData';
 import { Header } from './components/Header';
 import { FreshSearchPanel } from './components/FreshSearchPanel';
 import { DashboardView } from './components/DashboardView';
-import { LeadsView } from './components/LeadsView';
+import { ApprovedContactsView } from './components/ApprovedContactsView';
 import { MentionsView } from './components/MentionsView';
 import { MarketView, matchesDateWindow } from './components/MarketView';
 import { QueueView } from './components/QueueView';
 import { StrategyView } from './components/StrategyView';
 import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
-import { OutreachView, OutreachItem } from './components/OutreachView';
 import { SettingsView } from './components/SettingsView';
 import { ChatView } from './components/ChatView';
 import { OutreachApprovalView } from './components/OutreachApprovalView';
@@ -85,9 +84,6 @@ export default function App() {
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
 
   const [strategies, setStrategies] = useState<StrategyPack[]>(defaultStrategyPacks);
-  const [outreachQueue, setOutreachQueue] = useState<OutreachItem[]>([]);
-  const [outreachInitialMode, setOutreachInitialMode] = useState<'creators' | 'brands'>('creators');
-  const [outreachTargetBrand, setOutreachTargetBrand] = useState<string>('');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
 
   const [isSearching, setIsSearching] = useState(false);
@@ -333,12 +329,6 @@ export default function App() {
     showToast('To install, use your browser menu and select "Add to Home Screen" or "Install App".', 'info');
   };
 
-  const computeSuggestedRate = (lead: Lead) => {
-    if (lead.regionTier === 2) return 'Tier 2 CPM Benchmark (Reference Only)';
-    if (lead.regionTier === 3) return 'Tier 3 CPM Benchmark (Reference Only)';
-    return 'Tier 1 CPM Benchmark (Reference Only)';
-  };
-
   // Fresh YouTube Live Search (Cumulative Append + Pagination + Historical Date Filtering)
   const handleRunFreshSearch = async (params: {
     query: string;
@@ -472,201 +462,6 @@ export default function App() {
     showToast('Reset accumulated video & channel pool.', 'info');
   };
 
-  // Enrich single lead via Tavily / Grounded Search
-  const enrichSingleLeadInternal = async (
-    leadId: string,
-    channelName: string,
-    handle: string,
-    silent = false
-  ): Promise<boolean> => {
-    try {
-      const { data } = await apiFetchJson('/api/enrich', {
-        method: 'POST',
-        body: JSON.stringify({ channelId: leadId, channelName, handle }),
-      });
-      if (data.queue) setApiQueue(data.queue);
-      if (data.rateLimits) setRateLimits(data.rateLimits);
-
-      if (data.success && data.found && data.email) {
-        setLeads((prev) =>
-          prev.map((l) =>
-            l.id === leadId
-              ? {
-                  ...l,
-                  email: data.email,
-                  emailConfidence: data.confidence,
-                  accessibility: 'Email Found',
-                }
-              : l
-          )
-        );
-        if (!silent) {
-          showToast(`Verified email found for ${channelName}: ${data.email}`, 'good');
-        }
-        return true;
-      } else {
-        if (!silent) {
-          showToast(
-            data.confidence || `No public email published for ${channelName} — use the Video Comment Draft.`,
-            'info'
-          );
-        }
-        return false;
-      }
-    } catch (err: any) {
-      if (!silent) {
-        showToast(err.message || 'Contact enrichment request failed', 'bad');
-      }
-      return false;
-    }
-  };
-
-  const handleEnrichLead = async (leadId: string, channelName: string, handle: string): Promise<void> => {
-    await enrichSingleLeadInternal(leadId, channelName, handle, false);
-  };
-
-  const handleBulkEnrich = async (selectedLeads: Lead[]): Promise<void> => {
-    const targets = selectedLeads.filter((l) => !l.email);
-    if (targets.length === 0) {
-      showToast('All selected channels already have a verified email.', 'info');
-      return;
-    }
-
-    let foundCount = 0;
-    const batchSize = 2;
-    for (let i = 0; i < targets.length; i += batchSize) {
-      const batch = targets.slice(i, i + batchSize);
-      const results = await Promise.all(
-        batch.map((t) => enrichSingleLeadInternal(t.id, t.channelName, t.handle, true))
-      );
-      foundCount += results.filter(Boolean).length;
-    }
-
-    if (foundCount > 0) {
-      showToast(`Verified ${foundCount} email(s) across ${targets.length} channels!`, 'good');
-    } else {
-      showToast(
-        `Scanned ${targets.length} channel(s) — no new public emails published; use Video Comment Drafts.`,
-        'info'
-      );
-    }
-  };
-
-  const handleQueueOutreach = (lead: Lead, customNote?: string) => {
-    if (outreachQueue.some((item) => item.id === lead.id)) {
-      showToast(`${lead.channelName} is already in the outreach queue.`, 'info');
-      return;
-    }
-
-    setOutreachQueue((prev) => [
-      ...prev,
-      {
-        ...lead,
-        suggestedRate: computeSuggestedRate(lead),
-        confidence: customNote || lead.emailConfidence || 'Comment Outreach Ready',
-      },
-    ]);
-    setFunnelStage(3);
-    showToast(`Added ${lead.channelName} to outreach queue!`, 'good');
-  };
-
-  const handleBulkQueueOutreach = (selectedLeads: Lead[], bundleLabel?: string) => {
-    const existingIds = new Set(outreachQueue.map((item) => item.id));
-    const toAdd: OutreachItem[] = [];
-    for (const l of selectedLeads) {
-      if (!existingIds.has(l.id)) {
-        existingIds.add(l.id);
-        toAdd.push({
-          ...l,
-          suggestedRate: computeSuggestedRate(l),
-          confidence: bundleLabel ? `${bundleLabel}` : l.emailConfidence || 'Comment Outreach Ready',
-        });
-      }
-    }
-    if (toAdd.length === 0) {
-      showToast('All selected channels are already in the outreach queue.', 'info');
-      return;
-    }
-    setOutreachQueue((prev) => [...prev, ...toAdd]);
-    setFunnelStage(3);
-    setOutreachInitialMode('creators');
-    setCurrentTab('outreach');
-    showToast(
-      bundleLabel
-        ? `Bundled ${toAdd.length} agency-linked creator${toAdd.length > 1 ? 's' : ''} (${bundleLabel}) to Outreach!`
-        : `Moved ${toAdd.length} creator${toAdd.length > 1 ? 's' : ''} to Outreach Queue!`,
-      'good'
-    );
-  };
-
-  const handleBulkMoveMentionsToOutreach = (selectedMentions: Mention[]) => {
-    const existingIds = new Set(outreachQueue.map((i) => i.id));
-    const leadById = new Map(leads.map((l) => [l.id, l]));
-    const added: OutreachItem[] = [];
-
-    for (const m of selectedMentions) {
-      const cid = m.channelId || `chan_${m.videoId}`;
-      if (existingIds.has(cid)) continue;
-      existingIds.add(cid);
-
-      const matchedLead = leadById.get(cid);
-      const baseLead: Lead = matchedLead
-        ? {
-            ...matchedLead,
-            commentDraft: m.commentDraft || matchedLead.commentDraft,
-            topVideoUrl: m.videoUrl,
-            topVideoTitle: m.videoTitle,
-            hasAdsOrMonetization: matchedLead.hasAdsOrMonetization ?? m.hasAdsOrMonetization,
-            isHighRisk: hasHighRiskKeyword(m.videoTitle || ''),
-          }
-        : {
-            id: cid,
-            channelName: m.channelName,
-            handle: `@${m.channelName.replace(/\s+/g, '').toLowerCase()}`,
-            subscribers: 0,
-            dailyViews: m.dailyViews || 0,
-            monthlyViews: (m.dailyViews || 0) * 30,
-            engagementRate: 0,
-            regionTier: 1,
-            country: 'US',
-            commercialIntent: m.hasAdsOrMonetization ? 'Monetized' : 'No Ads / Eligible for Sponsor Roster',
-            accessibility: 'No Email',
-            email: null,
-            emailConfidence: null,
-            score: m.evergreenScore || 85,
-            niche: m.category || lastQuery || 'YouTube',
-            verifiedMentions: m.hasAdsOrMonetization ? 1 : 0,
-            activeSponsors: m.brand && m.brand !== 'None (No Ads)' ? [m.brand] : [],
-            primaryType: m.type,
-            hasAdsOrMonetization: m.hasAdsOrMonetization,
-            isUntappedEvergreen: m.isUntappedEvergreen,
-            evergreenScore: m.evergreenScore,
-            isHighRisk: hasHighRiskKeyword(m.videoTitle || ''),
-            topVideoId: m.videoId,
-            topVideoTitle: m.videoTitle,
-            topVideoUrl: m.videoUrl,
-            commentDraft: m.commentDraft,
-          };
-
-      added.push({
-        ...baseLead,
-        suggestedRate: computeSuggestedRate(baseLead),
-        confidence: baseLead.emailConfidence || 'Comment Outreach Ready',
-      });
-    }
-
-    if (added.length === 0) {
-      showToast('Channels for all selected videos are already in Outreach Queue.', 'info');
-      return;
-    }
-
-    setOutreachQueue((prev) => [...prev, ...added]);
-    setFunnelStage(3);
-    setOutreachInitialMode('creators');
-    setCurrentTab('outreach');
-    showToast(`Moved ${added.length} creator${added.length > 1 ? 's' : ''} (with comment drafts) to Outreach!`);
-  };
-
   const handleExportLeadsCsv = (targetLeads: Lead[], label = 'results') => {
     const headers = [
       'Channel Name',
@@ -737,7 +532,6 @@ export default function App() {
       'Published Date',
       'Video Title',
       'Video URL',
-      'Comment Outreach Draft',
     ];
     const rows = targetMentions.map((m) => [
       m.channelName,
@@ -750,7 +544,6 @@ export default function App() {
       m.verifiedAt,
       m.videoTitle,
       m.videoUrl,
-      m.commentDraft,
     ]);
     downloadCsvFile(`evergreen_videos_${label}`, headers, rows);
     showToast(`Exported ${targetMentions.length} videos to CSV!`);
@@ -936,48 +729,6 @@ export default function App() {
     };
   };
 
-  const handleQueueOpportunityRows = (rows: ChannelOpportunityRow[], label: string) => {
-    const convertedLeads: Lead[] = rows.map((row) =>
-      row.matchedLead
-        ? {
-            ...row.matchedLead,
-            hasAdsOrMonetization: row.segment !== 'no_detected_ads',
-            isHighRisk: hasHighRiskKeyword(row.topVideoTitle || ''),
-          }
-        : {
-            id: row.channelId,
-            channelName: row.channelName,
-            handle: row.handle,
-            subscribers: row.subscribers,
-            dailyViews: row.dailyViews,
-            monthlyViews: row.dailyViews * 30,
-            engagementRate: 0,
-            regionTier: row.regionTier,
-            country: row.country,
-            commercialIntent:
-              row.segment === 'no_detected_ads'
-                ? 'No Detected Commercial Placements'
-                : row.segment === 'overlapping_hybrid'
-                ? 'Hybrid: Proven Sponsor + Open Slot'
-                : 'Established Commercial Reach',
-            accessibility: row.email ? 'Email Found' : 'No Email',
-            email: row.email,
-            emailConfidence: row.email ? 'From Discovery Dataset' : null,
-            score: 85,
-            niche: lastQuery || 'YouTube',
-            verifiedMentions: row.adSpendVideos,
-            activeSponsors: row.detectedBrands,
-            primaryType: row.adSpendVideos > 0 ? 'sponsored_video' : 'unsponsored',
-            hasAdsOrMonetization: row.segment !== 'no_detected_ads',
-            isUntappedEvergreen: row.untappedVideos > 0,
-            isHighRisk: hasHighRiskKeyword(row.topVideoTitle || ''),
-            topVideoTitle: row.topVideoTitle,
-            topVideoUrl: row.topUntappedVideoUrl || row.topVideoUrl,
-          }
-    );
-    handleBulkQueueOutreach(convertedLeads, label);
-  };
-
   const handleExportOpportunityCsv = (rows: ChannelOpportunityRow[], label: string) => {
     const headers = [
       'Channel Name',
@@ -1031,19 +782,6 @@ export default function App() {
     });
   };
 
-  const handleBulkSaveLeadsToReport = (selectedLeads: Lead[], label: string) => {
-    const idSet = new Set(selectedLeads.map((l) => l.id));
-    const nameSet = new Set(selectedLeads.map((l) => l.channelName));
-    const matchedMentions = mentions.filter((m) => (m.channelId && idSet.has(m.channelId)) || nameSet.has(m.channelName));
-    saveCustomSubsetReport({
-      title: `${label} (${selectedLeads.length} Creators)`,
-      reportType: 'custom_selection',
-      category: label,
-      subLeads: selectedLeads,
-      subMentions: matchedMentions,
-    });
-  };
-
   const handleAddQueueTask = async () => {
     try {
       const { data } = await apiFetchJson('/api/queue/add', {
@@ -1088,7 +826,7 @@ export default function App() {
     setFunnelStage(stage);
     if (stage === 1) setCurrentTab('dashboard');
     if (stage === 2) setCurrentTab('mentions');
-    if (stage === 3) setCurrentTab('outreach');
+    if (stage === 3) setCurrentTab('approve');
     if (stage === 4) setCurrentTab('reports');
   };
 
@@ -1112,7 +850,6 @@ export default function App() {
         currentTab={currentTab}
         onTabChange={setCurrentTab}
         isOnline={isOnline}
-        outreachCount={outreachQueue.length}
         onInstallClick={handleInstallClick}
         canInstall={Boolean(deferredPrompt)}
         onLockApp={handleLockApp}
@@ -1157,18 +894,7 @@ export default function App() {
             }}
           />
         )}
-        {currentTab === 'leads' && (
-          <LeadsView
-            leads={leads}
-            cpmSettings={cpmSettings}
-            onEnrich={handleEnrichLead}
-            onBulkEnrich={handleBulkEnrich}
-            onQueueOutreach={handleQueueOutreach}
-            onBulkQueueOutreach={handleBulkQueueOutreach}
-            onBulkExportLeadsCsv={handleExportLeadsCsv}
-            onBulkSaveLeadsToReport={handleBulkSaveLeadsToReport}
-          />
-        )}
+        {currentTab === 'leads' && <ApprovedContactsView onNotify={showToast} />}
         {currentTab === 'mentions' && (
           <MentionsView
             mentions={mentions}
@@ -1178,14 +904,6 @@ export default function App() {
               navigator.clipboard.writeText(snippet);
               showToast('Copied sponsor disclosure snippet!');
             }}
-            onUpdateCommentDraft={(mentionId, draft) => {
-              setMentions((prev) => prev.map((m) => (m.id === mentionId ? { ...m, commentDraft: draft } : m)));
-            }}
-            onCopyCommentDraft={(draft, channelName) => {
-              navigator.clipboard.writeText(draft);
-              showToast(`Cold outreach comment for ${channelName} copied! Paste it in the linked video.`);
-            }}
-            onBulkMoveToOutreach={handleBulkMoveMentionsToOutreach}
             onBulkSaveToReport={handleBulkSaveMentionsToReport}
             onExportSelectedMentionsCsv={(sel) => handleExportMentionsCsv(sel, lastQuery || 'selected_videos')}
           />
@@ -1200,12 +918,6 @@ export default function App() {
               setMentionsInitialMode('untapped');
               setCurrentTab('mentions');
             }}
-            onJumpToBrandPitch={(brandName) => {
-              setOutreachTargetBrand(brandName || '');
-              setOutreachInitialMode('brands');
-              setCurrentTab('outreach');
-            }}
-            onQueueOpportunityRows={handleQueueOpportunityRows}
             onExportOpportunityCsv={handleExportOpportunityCsv}
           />
         )}
@@ -1232,7 +944,6 @@ export default function App() {
             onSelectReport={setActiveReportId}
             onGenerateAndSaveReport={handleGenerateAndSaveReport}
             onCreateDualComparisonReports={handleCreateDualComparisonReports}
-            onQueueOpportunityRows={handleQueueOpportunityRows}
             onExportOpportunityCsv={handleExportOpportunityCsv}
             onDeleteReport={(id) => {
               setSavedReports((prev) => prev.filter((r) => r.id !== id));
@@ -1255,58 +966,6 @@ export default function App() {
                 showToast(`Shareable summary for "${rep.title}" copied to clipboard!`);
               });
             }}
-            onNotify={showToast}
-          />
-        )}
-        {currentTab === 'outreach' && (
-          <OutreachView
-            queue={outreachQueue}
-            leads={leads}
-            mentions={mentions}
-            initialMode={outreachInitialMode}
-            initialTargetBrand={outreachTargetBrand}
-            onRemove={(idx) => {
-              setOutreachQueue((prev) => prev.filter((_, i) => i !== idx));
-              showToast('Removed channel from outreach queue', 'info');
-            }}
-            onMarkCommented={(idx) => {
-              const item = outreachQueue[idx];
-              setOutreachQueue((prev) => prev.filter((_, i) => i !== idx));
-              // Mark the corresponding lead as commented so it reflects in the Leads view.
-              if (item) {
-                setLeads((prev) =>
-                  prev.map((l) =>
-                    l.channelName === item.channelName
-                      ? { ...l, commented: true, commentedAt: new Date().toISOString() }
-                      : l
-                  )
-                );
-              }
-              showToast('Lead marked as commented and moved from queue', 'good');
-            }}
-            onCopyPitch={(item) => {
-              const isUntapped = !item.hasAdsOrMonetization;
-              const text = isUntapped
-                ? `Subject: Sponsor Roster Eligibility — ${item.channelName}\n\nHi ${item.channelName} Team,\n\nReally enjoyed "${
-                    item.topVideoTitle || item.niche
-                  }" (${item.topVideoUrl || ''}). Because of your strong organic views without an active sponsor, we'd love to add your channel to our vetted roster of creators eligible for paid brand sponsorships. Could you share your preferred contact or media kit?\n\nBest regards,\nPartnerships Team`
-                : `Subject: Sponsorship Inquiry — ${item.channelName}\n\nHi ${item.channelName} Team,\n\nWatched your video "${
-                    item.topVideoTitle || item.niche
-                  }" (${item.topVideoUrl || ''}). We're booking upcoming sponsor integrations and would love to add your channel to our active sponsor roster—could you share your current rate sheet?\n\nBest regards,\nPartnerships Team`;
-              navigator.clipboard.writeText(text).then(() => {
-                showToast(`Email pitch for ${item.channelName} copied!`);
-              });
-            }}
-            onCopyCommentDraft={(draft, channelName) => {
-              navigator.clipboard.writeText(draft);
-              showToast(`Comment draft for ${channelName} copied! Paste it in the linked video.`);
-            }}
-            onUpdateQueueComment={(idx, draft) => {
-              setOutreachQueue((prev) => prev.map((item, i) => (i === idx ? { ...item, commentDraft: draft } : item)));
-            }}
-            onExportBrandPackageCsv={(brandName, targetVideos) =>
-              handleExportMentionsCsv(targetVideos, `brand_pitch_${brandName}`)
-            }
             onNotify={showToast}
           />
         )}

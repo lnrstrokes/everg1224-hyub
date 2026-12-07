@@ -9,6 +9,7 @@
 
 import {
   appendRows,
+  ensureSheetHeaders,
   ensureSheetTab,
   readSheetObjects,
   updateRange,
@@ -52,6 +53,8 @@ export const ANALYTICS_HEADERS = [
   'Scanned_At',
 ] as const;
 
+// Outreach_Queue is now the Approved Contacts list: it is exported to CSV and
+// used by the separate email-outreach PWA. Nothing in this app sends email.
 export const OUTREACH_QUEUE_HEADERS = [
   'Lead_ID',
   'Channel_ID',
@@ -65,6 +68,8 @@ export const OUTREACH_QUEUE_HEADERS = [
   'Status',
   'Sent_At',
   'Send_Error',
+  'Phone',
+  'WhatsApp_Link',
 ] as const;
 
 export interface ToolContext {
@@ -271,8 +276,10 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
   const channelId = String(args.channelId || '').trim();
   const channelName = String(args.channelName || '').trim();
   const email = String(args.email || '').trim();
-  // "inbox" = email outreach (default), "comment" = comment-section outreach.
-  const outreachType = String(args.outreachType || 'inbox').toLowerCase() === 'comment' ? 'comment' : 'inbox';
+  const phone = String(args.phone || '').trim();
+  // A saved wa.me link wins; otherwise derive it from the phone number.
+  const digits = phone.replace(/[^\d]/g, '');
+  const whatsappLink = String(args.whatsappLink || '').trim() || (digits ? `https://wa.me/${digits}` : '');
 
   if (!channelId && !channelName) {
     return { ok: false, data: { error: 'channelId or channelName is required.' } };
@@ -316,30 +323,32 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
     leadId,
     match.Channel_ID || channelId,
     match.Channel_Name || channelName,
-    email || match.Email || '',
+    email,
     match.Last_3_Video_1_Title || '',
     match.Channel_ID ? `https://www.youtube.com/watch?v=` : '',
     Number(match.Last_3_Total_Views) || 0,
     'FALSE',
     new Date().toISOString(),
-    outreachType === 'comment' ? 'comment' : 'queued',
+    'approved',
     '',
     '',
+    phone,
+    whatsappLink,
   ];
 
+  // Extend the header row first: older sheets only have 12 columns, and a row
+  // with 14 values under a 12-column header would lose Phone/WhatsApp_Link.
+  await ensureSheetHeaders(sa, sheetId, TABS.outreachQueue, [...OUTREACH_QUEUE_HEADERS]);
   await appendRows(sa, sheetId, TABS.outreachQueue, [...OUTREACH_QUEUE_HEADERS], [row]);
 
+  const contactNote = [email && `email ${email}`, phone && `WhatsApp ${phone}`]
+    .filter(Boolean)
+    .join(' · ');
   await logActivity(ctx.serviceAccount, ctx.sheetId, {
     action: 'lead',
     status: 'ok',
     target: `${match.Channel_Name || channelName} (${match.Channel_ID || channelId})`,
-    detail: email || match.Email ? `approved with email ${email || match.Email}` : 'approved without an email',
-  });
-  await logActivity(ctx.serviceAccount, ctx.sheetId, {
-    action: 'outreach',
-    status: 'ok',
-    target: `${match.Channel_Name || channelName} (${match.Channel_ID || channelId})`,
-    detail: `queued as ${leadId}`,
+    detail: contactNote ? `approved with ${contactNote}` : 'approved without contact details',
   });
 
   return {
@@ -348,8 +357,11 @@ async function approveOutreachLead(ctx: ToolContext, args: Record<string, unknow
       leadId,
       channelId: match.Channel_ID || channelId,
       channelName: match.Channel_Name || channelName,
-      status: 'queued',
-      note: 'Queued. The sender will process at most 15 per day with a 15–45 minute randomised delay.',
+      status: 'approved',
+      email,
+      phone,
+      whatsappLink,
+      note: 'Approved for export. No email is sent from this app — download the CSV in the Leads tab.',
     },
   };
 }

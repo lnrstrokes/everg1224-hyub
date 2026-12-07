@@ -26,15 +26,8 @@ export interface StoredSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
-  /** Sending identity for the outreach engine. */
-  resendApiKey: string;
-  fromEmail: string;
-  /** Optional: override the 15/day cap. Never above HARD_MAX_DAILY_EMAILS. */
-  dailyEmailCap: number;
   updatedAt: string | null;
 }
-
-export const HARD_MAX_DAILY_EMAILS = 15;
 
 const EMPTY: StoredSettings = {
   youtubeApiKey: '',
@@ -44,9 +37,6 @@ const EMPTY: StoredSettings = {
   googleSheetId: '',
   adminEmail: '',
   slackWebhook: '',
-  resendApiKey: '',
-  fromEmail: '',
-  dailyEmailCap: HARD_MAX_DAILY_EMAILS,
   updatedAt: null,
 };
 
@@ -333,10 +323,6 @@ function parseSettings(raw: string | null): StoredSettings {
       ...parsed,
       geminiApiKeys: Array.isArray(parsed.geminiApiKeys) ? parsed.geminiApiKeys.filter(Boolean) : [],
       groqApiKeys: Array.isArray(parsed.groqApiKeys) ? parsed.groqApiKeys.filter(Boolean) : [],
-      dailyEmailCap: Math.min(
-        HARD_MAX_DAILY_EMAILS,
-        Math.max(1, Number(parsed.dailyEmailCap) || HARD_MAX_DAILY_EMAILS)
-      ),
     };
   } catch {
     return { ...EMPTY };
@@ -363,10 +349,6 @@ export async function saveSettings(
     ...patch,
     geminiApiKeys: patch.geminiApiKeys ?? current.geminiApiKeys,
     groqApiKeys: patch.groqApiKeys ?? current.groqApiKeys,
-    dailyEmailCap: Math.min(
-      HARD_MAX_DAILY_EMAILS,
-      Math.max(1, Number(patch.dailyEmailCap ?? current.dailyEmailCap) || HARD_MAX_DAILY_EMAILS)
-    ),
     updatedAt: new Date().toISOString(),
   };
 
@@ -416,9 +398,6 @@ export interface ResolvedSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
-  resendApiKey: string;
-  fromEmail: string;
-  dailyEmailCap: number;
   sources: Record<string, 'env' | 'settings' | 'not-set'>;
 }
 
@@ -439,9 +418,6 @@ export async function resolveSettings(): Promise<ResolvedSettings> {
     googleSheetId: envOr('GOOGLE_SHEET_ID', s.googleSheetId),
     adminEmail: envOr('ADMIN_EMAIL', s.adminEmail),
     slackWebhook: envOr('SLACK_WEBHOOK_URL', s.slackWebhook),
-    resendApiKey: envOr('RESEND_API_KEY', s.resendApiKey),
-    fromEmail: envOr('FROM_EMAIL', s.fromEmail),
-    dailyEmailCap: s.dailyEmailCap,
     sources: {
       youtubeApiKey: (process.env.YOUTUBE_API_KEY || '').trim() ? 'env' : s.youtubeApiKey ? 'settings' : 'not-set',
       geminiApiKeys: envGemini.length ? 'env' : s.geminiApiKeys.length ? 'settings' : 'not-set',
@@ -462,8 +438,6 @@ export async function resolveSettings(): Promise<ResolvedSettings> {
         : s.slackWebhook
           ? 'settings'
           : 'not-set',
-      resendApiKey: (process.env.RESEND_API_KEY || '').trim() ? 'env' : s.resendApiKey ? 'settings' : 'not-set',
-      fromEmail: (process.env.FROM_EMAIL || '').trim() ? 'env' : s.fromEmail ? 'settings' : 'not-set',
     },
   };
 }
@@ -486,9 +460,6 @@ export interface MaskedSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
-  resendApiKey: string;
-  fromEmail: string;
-  dailyEmailCap: number;
   updatedAt: string | null;
   has: {
     youtubeApiKey: boolean;
@@ -498,8 +469,6 @@ export interface MaskedSettings {
     googleSheetId: boolean;
     adminEmail: boolean;
     slackWebhook: boolean;
-    resendApiKey: boolean;
-    fromEmail: boolean;
   };
   counts: { geminiKeys: number; groqKeys: number };
   sources: Record<string, 'env' | 'settings' | 'not-set'>;
@@ -536,9 +505,6 @@ export async function maskedSettings(): Promise<MaskedSettings> {
     googleSheetId: r.googleSheetId ? maskValue(r.googleSheetId) : '',
     adminEmail: r.adminEmail, // not a secret — shown so the user can verify digests land
     slackWebhook: r.slackWebhook ? maskValue(r.slackWebhook) : '',
-    resendApiKey: r.resendApiKey ? maskValue(r.resendApiKey) : '',
-    fromEmail: r.fromEmail,
-    dailyEmailCap: r.dailyEmailCap,
     updatedAt: stored.updatedAt,
     has: {
       youtubeApiKey: Boolean(r.youtubeApiKey),
@@ -548,8 +514,6 @@ export async function maskedSettings(): Promise<MaskedSettings> {
       googleSheetId: Boolean(r.googleSheetId),
       adminEmail: Boolean(r.adminEmail),
       slackWebhook: Boolean(r.slackWebhook),
-      resendApiKey: Boolean(r.resendApiKey),
-      fromEmail: Boolean(r.fromEmail),
     },
     counts: { geminiKeys: r.geminiApiKeys.length, groqKeys: r.groqApiKeys.length },
     sources: r.sources,

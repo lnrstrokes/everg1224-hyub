@@ -41,9 +41,6 @@ interface MaskedSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
-  resendApiKey: string;
-  fromEmail: string;
-  dailyEmailCap: number;
   updatedAt: string | null;
   has: Record<string, boolean>;
   counts: { geminiKeys: number; groqKeys: number };
@@ -72,9 +69,6 @@ const EMPTY_FORM = {
   googleSheetId: '',
   adminEmail: '',
   slackWebhook: '',
-  resendApiKey: '',
-  fromEmail: '',
-  dailyEmailCap: 15,
 };
 
 type FormState = typeof EMPTY_FORM;
@@ -133,9 +127,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           googleSheetId: s.googleSheetId || '',
           adminEmail: s.adminEmail || '',
           slackWebhook: s.slackWebhook || '',
-          resendApiKey: s.resendApiKey || '',
-          fromEmail: s.fromEmail || '',
-          dailyEmailCap: s.dailyEmailCap || 15,
         });
       } else {
         onNotify(data?.error || 'Could not load settings.', 'bad');
@@ -173,7 +164,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         googleServiceAccountJson: data.settings.googleServiceAccountJson || '',
         googleSheetId: data.settings.googleSheetId || '',
         slackWebhook: data.settings.slackWebhook || '',
-        resendApiKey: data.settings.resendApiKey || '',
       }));
       onNotify('Settings saved securely on the server.', 'good');
       await onRefreshStatus();
@@ -535,53 +525,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               spellCheck={false}
               className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
             />
-          </div>
-        </div>
-
-        {/* Outreach sending */}
-        <div className="pt-4 border-t border-slate-800 space-y-4">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <h4 className="text-sm font-bold text-white">Outreach Sending</h4>
-          </div>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-1">
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Resend API Key {sourceBadge('resendApiKey')}
-              </label>
-              <input
-                type={showSecrets ? 'text' : 'password'}
-                value={form.resendApiKey}
-                onChange={(e) => setForm((f) => ({ ...f, resendApiKey: e.target.value }))}
-                placeholder="re_..."
-                autoComplete="off"
-                spellCheck={false}
-                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">From Email</label>
-              <input
-                type="email"
-                value={form.fromEmail}
-                onChange={(e) => setForm((f) => ({ ...f, fromEmail: e.target.value }))}
-                placeholder="partnerships@yourdomain.com"
-                autoComplete="off"
-                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Daily Email Cap</label>
-              <input
-                type="number"
-                min={1}
-                max={15}
-                value={form.dailyEmailCap}
-                onChange={(e) => setForm((f) => ({ ...f, dailyEmailCap: Number(e.target.value) }))}
-                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
-              />
-              <p className="mt-1 text-[11px] text-slate-500">Hard maximum is 15 per day.</p>
-            </div>
           </div>
         </div>
 
