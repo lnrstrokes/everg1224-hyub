@@ -10,6 +10,9 @@ import {
   sanitizePromoCode,
   EARLY_LAUNCH_GUARDRAIL,
   TEXT_ONLY_CLEAN_DISCLAIMER,
+  getEvidenceStatus,
+  EVIDENCE_STATUS_HINT,
+  EvidenceStatus,
 } from '../utils/intelligence';
 import {
   Search,
@@ -75,6 +78,26 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
   const untappedCount = mentions.filter(
     (m) => normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand) === 'unsponsored'
   ).length;
+
+  const evidenceCounts = useMemo(() => {
+    const counts: Record<EvidenceStatus, number> = {
+      OBSERVED: 0,
+      INFERRED: 0,
+      VERIFIED: 0,
+      UNKNOWN: 0,
+      'NOT DETECTED': 0,
+    };
+    for (const m of mentions) counts[getEvidenceStatus(m)] += 1;
+    return counts;
+  }, [mentions]);
+
+  const evidenceBadgeClass: Record<EvidenceStatus, string> = {
+    OBSERVED: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+    INFERRED: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    VERIFIED: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    UNKNOWN: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
+    'NOT DETECTED': 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  };
 
   let filtered = mentions.filter((m) => {
     const q = searchTerm.toLowerCase();
@@ -163,7 +186,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
             <h2 className="text-lg sm:text-xl font-bold text-white">Video Explorer &amp; Brand Clustering (Timestamps &amp; No-Ads)</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Inspect timestamped sponsor mentions, cluster repeat sponsors, or isolate high-traffic no-ads videos for Reports.
+            Inspect timestamped sponsor mentions, cluster repeat sponsors, or isolate high-traffic videos with no text commercial signal for Reports.
           </p>
         </div>
         <div className="px-4 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs sm:text-sm font-semibold shrink-0">
@@ -172,13 +195,20 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
 
         <div className="mt-3 p-3 rounded-xl bg-slate-950/80 border border-slate-800/60 text-xs font-bold text-slate-400 uppercase tracking-wider">
           <div className="flex flex-wrap gap-2">
-            <span className="bg-blue-500/15 text-blue-300 border border-blue-500/30 px-2 py-1 rounded">OBSERVED: {mentions.filter((m) => m.evidenceStatus === 'OBSERVED').length}</span>
-            <span className="bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-1 rounded">INFERRED: {mentions.filter((m) => m.evidenceStatus === 'INFERRED').length}</span>
-            <span className="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-1 rounded">VERIFIED: {mentions.filter((m) => m.evidenceStatus === 'VERIFIED').length}</span>
-            <span className="bg-slate-500/15 text-slate-300 border border-slate-500/30 px-2 py-1 rounded">UNKNOWN: {mentions.filter((m) => m.evidenceStatus === 'UNKNOWN').length}</span>
-            <span className="bg-rose-500/15 text-rose-300 border border-rose-500/30 px-2 py-1 rounded">NOT DETECTED: {mentions.filter((m) => m.evidenceStatus === 'NOT DETECTED').length}</span>
+            {(['OBSERVED', 'INFERRED', 'VERIFIED', 'UNKNOWN', 'NOT DETECTED'] as EvidenceStatus[]).map((status) => (
+              <span
+                key={status}
+                title={EVIDENCE_STATUS_HINT[status]}
+                className={`border px-2 py-1 rounded ${evidenceBadgeClass[status]}`}
+              >
+                {status}: {evidenceCounts[status]}
+              </span>
+            ))}
           </div>
-          <div className="mt-2 pt-2 border-t border-slate-800/60"><strong>Auto-detected:</strong> {mentions.filter((m) => m.evidenceStatus && m.evidenceStatus !== 'VERIFIED').length} | <strong>Manually verified:</strong> {mentions.filter((m) => m.evidenceStatus === 'VERIFIED').length}</div>
+          <div className="mt-2 pt-2 border-t border-slate-800/60"><strong>Auto-detected:</strong> {mentions.length - evidenceCounts.VERIFIED} | <strong>Manually verified:</strong> {evidenceCounts.VERIFIED}</div>
+          <div className="mt-2 text-[10px] font-medium normal-case tracking-normal text-slate-500 leading-relaxed">
+            Auto-detection reads title, description and top comments only. Verbal/visual placements and pinned logos are not scanned, so NOT DETECTED does not mean unmonetized. VERIFIED counts human checks only.
+          </div>
         </div>
       </div>
 
@@ -494,6 +524,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
             const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, m.snippet, m.brand);
             const isClean = signal === 'unsponsored';
             const isDonation = signal === 'donation';
+            const evidence = getEvidenceStatus(m);
             const isVendorChannel = isBrandOwnedAiChannel(m.channelName);
             const isEarlyLaunch = typeof m.daysSincePublished === 'number' && m.daysSincePublished > 0 && m.daysSincePublished < 7;
             const typeLabel = isClean
@@ -573,11 +604,12 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                             }`}
                           >
                             {typeLabel}
-                          {m.evidenceStatus && (
-                            <span className="ml-2 px-1.5 py-0.5 rounded text-[9px] font-bold border bg-blue-500/15 text-blue-300 border-blue-500/30">
-                              {m.evidenceStatus}
-                            </span>
-                          )}
+                          </span>
+                          <span
+                            title={EVIDENCE_STATUS_HINT[evidence]}
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${evidenceBadgeClass[evidence]}`}
+                          >
+                            {evidence}
                           </span>
                           {m.hasExplicitTimestamp && m.timestampSeconds > 0 && (
                             <a

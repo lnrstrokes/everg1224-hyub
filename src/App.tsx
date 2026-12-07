@@ -35,7 +35,7 @@ import {
   setAdminAuthToken,
   setOnAuthRequiredHandler,
 } from './utils/apiFetch';
-import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored } from './utils/intelligence';
+import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored, normalizeMentionEvidence } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
@@ -366,7 +366,7 @@ export default function App() {
       }
 
       const incomingLeads: Lead[] = data.leads || [];
-      const incomingMentions: Mention[] = data.mentions || [];
+      const incomingMentions: Mention[] = (data.mentions || []).map(normalizeMentionEvidence);
 
       let addedMentionsCount = incomingMentions.length;
       let totalPoolMentions = incomingMentions.length;
