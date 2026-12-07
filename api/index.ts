@@ -102,6 +102,12 @@ let adminCredentialRestorePromise: Promise<void> | null = null;
  * flush outage never locks the user out.
  */
 function ensureAdminCredentialRestored(): Promise<void> {
+  // When ADMIN_PASSWORD is set in env, skip loading stored credentials entirely.
+  const envPw = (process.env.ADMIN_PASSWORD || '').trim();
+  if (envPw) {
+    adminCredentialRestored = true;
+    return Promise.resolve();
+  }
   if (adminCredentialRestored) return Promise.resolve();
   if (!adminCredentialRestorePromise) {
     adminCredentialRestorePromise = (async () => {
@@ -182,11 +188,12 @@ function getEffectiveAuthConfig(): {
   const envPw = (process.env.ADMIN_PASSWORD || '').trim();
   const hasResetCode = Boolean((process.env.ADMIN_RESET_CODE || '').trim());
 
-  if (storedAdminCredential?.kind === 'override') {
-    return { configured: true, source: 'override', hasResetCode };
-  }
+  // When ADMIN_PASSWORD is set in env, always use it — bypass first-run setup entirely.
   if (envPw) {
     return { configured: true, source: 'env', hasResetCode };
+  }
+  if (storedAdminCredential?.kind === 'override') {
+    return { configured: true, source: 'override', hasResetCode };
   }
   if (storedAdminCredential) {
     return { configured: true, source: 'claimed', hasResetCode };
@@ -198,11 +205,12 @@ function verifyCurrentAdminPassword(candidate: string): boolean {
   if (!candidate) return false;
   const envPw = (process.env.ADMIN_PASSWORD || '').trim();
 
-  if (storedAdminCredential?.kind === 'override') {
-    return verifyPasswordScrypt(candidate, storedAdminCredential);
-  }
+  // When ADMIN_PASSWORD is set in env, always verify against it.
   if (envPw) {
     return safeEqualText(candidate, envPw);
+  }
+  if (storedAdminCredential?.kind === 'override') {
+    return verifyPasswordScrypt(candidate, storedAdminCredential);
   }
   if (storedAdminCredential) {
     return verifyPasswordScrypt(candidate, storedAdminCredential);
@@ -1313,9 +1321,16 @@ app.get('/api/auth/status', async (req, res) => {
 });
 
 app.post('/api/auth/setup', async (req, res) => {
-  await ensureAdminCredentialRestored();
+  // First-run setup is bypassed when ADMIN_PASSWORD is set in env.
   const envPw = (process.env.ADMIN_PASSWORD || '').trim();
-  if (envPw || storedAdminCredential) {
+  if (envPw) {
+    return res.status(403).json({
+      success: false,
+      error: 'Admin password is configured via server environment. Unlock with the existing password.',
+    });
+  }
+  await ensureAdminCredentialRestored();
+  if (storedAdminCredential) {
     return res.status(403).json({
       success: false,
       error: 'Admin password is already configured. Unlock with the existing password or reset it.',
