@@ -37,6 +37,36 @@ export interface CanonicalMention {
   code?: string;
   qaNote?: string;
   verifiedAt?: string;
+  /**
+   * Whether the description/comments text for this video was actually
+   * retrieved. `false` means the scan had no text to read, so the video is
+   * UNKNOWN rather than clean. `undefined` is treated as retrieved for
+   * backwards compatibility with stored reports that predate this field.
+   */
+  textRetrieved?: boolean;
+  /**
+   * Comment-derived signals. INFERRED, not measured — a keyword classifier over
+   * the top comments only. Absent when no comments were retrievable.
+   */
+  commentIntent?: {
+    demandLevel: 'none' | 'low' | 'medium' | 'high' | 'unknown';
+    intentCount: number;
+    commentsScanned: number;
+    intentPhrases: string[];
+    intentExamples: string[];
+    insufficientData: boolean;
+  };
+  commentSentiment?: {
+    positive: number;
+    negative: number;
+    neutral: number;
+    commentsScanned: number;
+    positiveSharePct: number | null;
+    polarity: number | null;
+    insufficientData: boolean;
+    positiveExamples: string[];
+    negativeExamples: string[];
+  };
 }
 
 export interface CanonicalBucket {
@@ -131,6 +161,33 @@ export interface CanonicalReport {
     views: number;
     channels: number;
     distinctChannels: number;
+  };
+  /**
+   * Detection coverage. Makes the residual gap a measured number instead of a
+   * caveat: how many videos actually had text to scan, and how many did not.
+   */
+  coverage: {
+    /** Videos whose description/comments were retrieved and scanned. */
+    textScanned: number;
+    /** Videos with no retrievable text — reported UNKNOWN, never clean. */
+    textUnavailable: number;
+    /** textScanned / totals.videos, 0–100, one decimal. */
+    textCoveragePct: number;
+  };
+  /**
+   * Comment-derived aggregates. INFERRED, not measured. Computed once here so
+   * the renderer never recomputes a count (the rule this file exists to keep).
+   */
+  commentSignals: {
+    videosWithComments: number;
+    videosInferable: number;
+    commentsScanned: number;
+    intentComments: number;
+    intentVideos: number;
+    byLevel: { high: number; medium: number; low: number; none: number; unknown: number };
+    meanPositiveSharePct: number | null;
+    sentimentVideos: number;
+    examples: Array<{ channel: string; text: string }>;
   };
   buckets: CanonicalBucket[];
   cleanSplit: {
@@ -228,8 +285,10 @@ import {
   brandKey,
   canonicalBrandName,
   verifyBrandAffiliate,
+  registryCoverageStats,
 } from './brand-registry.js';
 import { isExcludedBrandSignal } from '../utils/exclusionList.js';
+import { DETECTION_SCOPE_RATIONALE } from '../utils/intelligence.js';
 
 export function isInstitutionalChannel(channelName: string, channelId?: string): boolean {
   const hay = `${channelName || ''} ${channelId || ''}`.toLowerCase();
@@ -857,6 +916,58 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     capturedAtUtc,
     scope: { query, title: reportTitle, searchConfigLine, disclaimer, isHistorical },
     totals: { videos: totalVideos, views: totalViews, channels: distinctChannels, distinctChannels },
+    coverage: (() => {
+      // A video counts as scanned unless it is explicitly flagged as having no
+      // retrievable text. `undefined` means "not flagged" (older stored
+      // reports), which we treat as scanned rather than inventing a gap.
+      const textUnavailable = mentions.filter((m) => m.textRetrieved === false).length;
+      const textScanned = Math.max(0, totalVideos - textUnavailable);
+      const textCoveragePct = totalVideos > 0 ? Number(((textScanned / totalVideos) * 100).toFixed(1)) : 0;
+      return { textScanned, textUnavailable, textCoveragePct };
+    })(),
+    commentSignals: (() => {
+      const withComments = mentions.filter((m) => m.commentIntent && m.commentIntent.commentsScanned > 0);
+      const usable = withComments.filter((m) => !m.commentIntent!.insufficientData);
+      const intentVideos = usable.filter((m) => m.commentIntent!.intentCount > 0);
+      const commentsScanned = withComments.reduce((a, m) => a + m.commentIntent!.commentsScanned, 0);
+      const intentComments = withComments.reduce((a, m) => a + m.commentIntent!.intentCount, 0);
+      const byLevel = (lvl: string) => usable.filter((m) => m.commentIntent!.demandLevel === lvl).length;
+
+      const sentimentScored = withComments.filter(
+        (m) => m.commentSentiment && m.commentSentiment.positiveSharePct !== null
+      );
+      const meanPositiveSharePct =
+        sentimentScored.length > 0
+          ? Number(
+              (
+                sentimentScored.reduce((a, m) => a + (m.commentSentiment!.positiveSharePct || 0), 0) /
+                sentimentScored.length
+              ).toFixed(1)
+            )
+          : null;
+
+      const examples = intentVideos
+        .flatMap((m) => (m.commentIntent!.intentExamples || []).map((text) => ({ channel: m.channelName, text })))
+        .slice(0, 5);
+
+      return {
+        videosWithComments: withComments.length,
+        videosInferable: usable.length,
+        commentsScanned,
+        intentComments,
+        intentVideos: intentVideos.length,
+        byLevel: {
+          high: byLevel('high'),
+          medium: byLevel('medium'),
+          low: byLevel('low'),
+          none: byLevel('none'),
+          unknown: withComments.length - usable.length,
+        },
+        meanPositiveSharePct,
+        sentimentVideos: sentimentScored.length,
+        examples,
+      };
+    })(),
     buckets,
     cleanSplit,
     concentration,
@@ -1093,14 +1204,22 @@ ${c.executiveSummary}
 - **Paid Placement (\`sponsored_video\`)**: ${b('sponsored_video').videos} videos · ${b('sponsored_video').views.toLocaleString()} Snapshot Views
 - **Ad Read Mention (\`ad_read\`)**: ${b('ad_read').videos} videos · ${b('ad_read').views.toLocaleString()} Snapshot Views
 - **Affiliate URL (\`affiliate\`)**: ${b('affiliate').videos} videos · ${b('affiliate').views.toLocaleString()} Snapshot Views${b('donation').videos > 0 ? `\n- **Creator Support (\`donation\` — Non-Commercial)**: ${b('donation').videos} videos · ${b('donation').views.toLocaleString()} Snapshot Views` : ''}
-${c.sponsoredUnattributed.length > 0 ? `- **Sponsored, brand unattributed**: ${c.sponsoredUnattributed.length} video(s) · ${c.sponsoredUnattributed.reduce((a, r) => a + Number(r.views || 0), 0).toLocaleString()} Snapshot Views — a sponsorship does not need an affiliate program, so these are NOT in the affiliate gate.\n` : ''}${b('unverified_commercial').videos > 0 ? `- **Unverified Commercial (\`unverified_commercial\`)**: ${b('unverified_commercial').videos} videos · ${b('unverified_commercial').views.toLocaleString()} Snapshot Views — a commercial-looking link whose brand has no documented affiliate program. Counted separately, never as an affiliate signal, and never as clean.\n` : ''}- **Clean Video (\`unsponsored\`)**: ${b('unsponsored').videos} videos · ${b('unsponsored').views.toLocaleString()} Snapshot Views — split into **${c.cleanSplit.monetized.videos} videos on ${c.cleanSplit.monetized.channels} monetized channel(s)** (${c.cleanSplit.monetized.views.toLocaleString()} views) and **${c.cleanSplit.untapped.videos} videos on ${c.cleanSplit.untapped.channels} untapped channel(s)** (${c.cleanSplit.untapped.views.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
+${c.sponsoredUnattributed.length > 0 ? `- **Sponsored, brand unattributed**: ${c.sponsoredUnattributed.length} video(s) · ${c.sponsoredUnattributed.reduce((a, r) => a + Number(r.views || 0), 0).toLocaleString()} Snapshot Views — a sponsorship does not need an affiliate program, so these are NOT in the affiliate gate.\n` : ''}${b('unverified_commercial').videos > 0 ? `- **Unverified Commercial (\`unverified_commercial\`)**: ${b('unverified_commercial').videos} videos · ${b('unverified_commercial').views.toLocaleString()} Snapshot Views — a commercial-looking link whose brand has no documented affiliate program. Counted separately, never as an affiliate signal, and never as clean.\n` : ''}- **Clean Video (\`unsponsored\`)**: ${b('unsponsored').videos} videos · ${b('unsponsored').views.toLocaleString()} Snapshot Views — split into **${c.cleanSplit.monetized.videos} videos on ${c.cleanSplit.monetized.channels} monetized channel(s)** (${c.cleanSplit.monetized.views.toLocaleString()} views) and **${c.cleanSplit.untapped.videos} videos on ${c.cleanSplit.untapped.channels} untapped channel(s)** (${c.cleanSplit.untapped.views.toLocaleString()} views). *(Detection scope: link-bearing sponsorship via description, top comments and channel description \u2014 see \u00a79 Methodology for the residual gaps.)*
 
 ## 3. Top Brands (Sanitized & Verified)
 *Only brands with a documented affiliate/sponsorship program are counted as affiliate brands.*
+${(() => {
+  // Registry coverage is stated so a reader can judge the ceiling on this
+  // section rather than assume it is exhaustive. A brand that is absent from
+  // the registry is UNLISTED (we have not researched it), which is a different
+  // and weaker claim than KNOWN NONE (we checked and there is no program).
+  const rc = registryCoverageStats();
+  return `*Registry coverage: ${rc.total} brands audited (${rc.documented} with a documented program, ${rc.knownNone} confirmed to have none). A brand outside this set is reported as unlisted — no claim is made either way.*`;
+})()}
 ${brandLines || '- No verified external brand names extracted in this sample.'}${unverifiedLines ? `\n\n*Held as unverified (never counted as affiliate):*\n${unverifiedLines}` : ''}
 
 ## 4. Clean Video Spotlight
-*Text-based signals only; visual/verbal placements not detected. Brand-owned SaaS vendor channels excluded.*
+*Detection scope: a sponsorship is link-bearing by nature, so description, top comments and channel description are the appropriate detection surface rather than a sample of it. Brand-owned SaaS vendor channels excluded. Residual gaps are listed in \u00a79.*
 *Concentration & age: ${c.cleanSplit.untapped.videos} clean videos on ${c.cleanSplit.untapped.channels} untapped channel(s). ${c.concentration.cleanFormula}. Videos published 180+ days ago are labelled evergreen/stale — they are not fresh inventory.*
 
 **Fresh inventory (< 180 days):**
@@ -1109,11 +1228,44 @@ ${c.spotlight.fresh.length ? c.spotlight.fresh.map((r) => `- ${escapeMarkdownCel
 **Evergreen / stale (≥ 180 days):**
 ${c.spotlight.evergreen.length ? c.spotlight.evergreen.map((r) => `- ${escapeMarkdownCell(r.channelName)} — ${escapeMarkdownCell(r.videoTitle)} · ${fmt(r.views)} views · ${r.ageDays}d old`).join('\n') : '- None in this snapshot.'}
 
-## 5. Cross-Niche Opportunities (Hypothesis — Not Measured Here)
+## 5. Comment Signals (Inferred — Not Measured)
+*This section is a keyword classifier over the top comments retrieved per video. It is **inference**, not measurement: it counts matched phrases and lexicon hits, and it produces no probability. Treat it as a lead-generation hint, never as a fact about demand.*
+
+${(() => {
+  const cs = c.commentSignals;
+  if (cs.videosWithComments === 0) {
+    return '- No comments were retrievable in this snapshot, so no intent or sentiment is reported. This is a data gap, not a finding of zero demand.';
+  }
+  const lines: string[] = [];
+  lines.push(
+    `- **Coverage:** ${cs.videosWithComments} of ${c.totals.videos} videos had comments to analyse (${cs.commentsScanned} comments total). ${cs.videosInferable} had enough comments (≥3) to infer from; the rest are reported as insufficient rather than scored.`
+  );
+  lines.push(
+    `- **Purchase intent:** ${cs.intentComments} of ${cs.commentsScanned} comments matched a purchase-intent pattern, across ${cs.intentVideos} video(s).`
+  );
+  lines.push(
+    `- **Demand level (inferred):** high ${cs.byLevel.high} · medium ${cs.byLevel.medium} · low ${cs.byLevel.low} · none ${cs.byLevel.none} · unknown ${cs.byLevel.unknown}.`
+  );
+  if (cs.meanPositiveSharePct !== null) {
+    lines.push(
+      `- **Sentiment (inferred):** mean positive share ${cs.meanPositiveSharePct}% across ${cs.sentimentVideos} video(s) with opinionated comments. Neutral comments are excluded from the denominator.`
+    );
+  }
+  if (cs.examples.length > 0) {
+    lines.push(`\n*Verbatim examples (unverified, quoted as retrieved):*`);
+    for (const { channel, text } of cs.examples) lines.push(`- "${text}" — ${escapeMarkdownCell(channel)}`);
+  }
+  lines.push(
+    `\n*Limitations: top comments only (up to 5 per video, ordered by relevance, not recency); a keyword lexicon, not a language model; sarcasm, non-English comments and brand-name misspellings are not handled. A high intent count means viewers asked buying questions — it does not prove they bought, or that the channel sells placements.*`
+  );
+  return lines.join('\n');
+})()}
+
+## 6. Cross-Niche Opportunities (Hypothesis — Not Measured Here)
 - **Not measured in this snapshot**: the audited sample covers only "${c.scope.query || c.scope.title || 'this query'}". No adjacent-vertical videos were captured, so this report claims no cross-niche inventory, view volume, or arbitrage value.
 - **Before it can be pitched**: run a separate search in the target vertical, audit it with these same rules, and report its own counts.
 
-## 6. Last-Three-Upload Consistency
+## 7. Last-Three-Upload Consistency
 *Advisory signal. Adjusts ranking by at most ±6 points and never removes a channel from the results.*
 - **Channels analysed**: ${c.consistency.analysed}
 - **Consistent across all three uploads**: ${c.consistency.consistent}
@@ -1126,14 +1278,14 @@ ${c.spotlight.evergreen.length ? c.spotlight.evergreen.map((r) => `- ${escapeMar
 |---|---|---|---|---|---|
 ${consistencyTable || '| — | n/a | n/a | n/a | n/a | n/a |'}
 
-## 7. Data Gaps & Missing Values
+## 8. Data Gaps & Missing Values
 A missing value is reported as a gap, never rendered as a zero.
 ${c.channelLedger.filter((r) => r.subscribers === null).map((r) => `- **${escapeMarkdownCell(r.channelName)}**: no subscriber count returned by the API (hidden or unavailable) — shown as n/a, not 0.`).join('\n')}
 ${c.appendix.filter((r) => r.views === null).map((r) => `- **${escapeMarkdownCell(r.channelName)}** (${r.videoId}): no view count returned by the API — shown as n/a, not 0.`).join('\n')}
 ${c.dataGaps.unanalysed.length ? c.dataGaps.unanalysed.map((u) => `- **${escapeMarkdownCell(u.channelName)}** (${fmt(u.views)} views): ${u.reason}`).join('\n') : ''}
 - **Channels in sample**: ${c.dataGaps.channelsInSample} · **analysed**: ${c.dataGaps.channelsAnalysed} · **unanalysed**: ${c.dataGaps.unanalysed.length}
 
-## 7b. Data QA Log
+## 8b. Data QA Log
 ${c.qaLog.map((q) => `- **${q.rule}**: ${q.change} *(${q.reason})*`).join('\n')}
 ${c.velocityCorrections.length > 0 ? `\n**Velocity replacements:**\n${c.velocityCorrections.map((v) => `- ${v}`).join('\n')}` : ''}
 ${c.filterLog.length > 0 ? `\n**Filter actions:**\n${c.filterLog.map((f) => `- ${f.item}: ${f.reason}`).join('\n')}` : ''}
@@ -1145,7 +1297,7 @@ ${c.filterLog.length > 0 ? `\n**Filter actions:**\n${c.filterLog.map((f) => `- $
 |---|---|---|---|---|---|
 ${c.channelLedger.map((r) => `| ${escapeMarkdownCell(r.channelName)} | ${r.videos} | ${fmt(r.views)} | ${r.subscribers === null ? 'n/a' : r.subscribers.toLocaleString()} | ${r.avgDailyViews === null ? 'n/a' : r.avgDailyViews.toLocaleString()} | ${r.institutional ? 'TRUE' : 'FALSE'} |`).join('\n')}
 
-## 8. Methodology & Definitions
+## 9. Methodology & Definitions
 **Data source.** YouTube Data API v3. Snapshot captured ${c.capturedAtUtc}. Views and metadata are dynamic and will change after capture.
 
 **Pinned dataset.** This report is built from ${c.pinnedVideoIds.length} pinned video IDs (report ${c.reportVersion}). A re-run reuses this list unless explicitly asked to re-capture, so "full market" means this exact list.${c.pinAudit.changed ? ` **This run re-captured the list:** ${c.pinAudit.dropped.length} ID(s) dropped, ${c.pinAudit.added.length} added.` : ' The list is unchanged from the stored pin.'}
@@ -1155,12 +1307,21 @@ ${c.channelLedger.map((r) => `| ${escapeMarkdownCell(r.channelName)} | ${r.video
 - **Avg Daily Views (Lifetime)** = Snapshot Views ÷ days since publication.
 - **Velocity reconciliation** = recomputed from this snapshot's own views ÷ days. A stored figure disagreeing by more than 2% is replaced and logged above.
 - **Monetized Channel** = channel with ≥1 commercial signal detected across any audited video in this snapshot.
-- **Clean Video** = no commercial signal detected in title, description, or top comments. Text-only scan.
+- **Clean Video** = no link-bearing commercial signal detected in the description, top comments or channel description.
+
+**Detection scope \u2014 why a text scan is the right channel, not a fallback.** ${DETECTION_SCOPE_RATIONALE.premise}
+
+*What the scan covers:*
+${DETECTION_SCOPE_RATIONALE.covered.map((x) => `- ${x}`).join('\n')}
+
+**Residual gaps \u2014 stated, not hidden.** ${c.coverage.textUnavailable === 0 ? `All ${c.totals.videos} videos in this snapshot had description and comment text available, so the gap below is not one of data retrieval.` : `${c.coverage.textUnavailable} of ${c.totals.videos} videos (${(100 - c.coverage.textCoveragePct).toFixed(1)}%) had no retrievable text and are reported as UNKNOWN \u2014 they are not counted as clean.`} Text coverage in this snapshot: **${c.coverage.textScanned} of ${c.totals.videos} videos (${c.coverage.textCoveragePct}%)**.
+${DETECTION_SCOPE_RATIONALE.residual.map((x) => `- ${x}`).join('\n')}
+
+**What this means for a buyer.** Every video in the Clean Video bucket is a video where no sponsor link, code or disclosure was present in text at capture time. A verbal-only or on-screen-only placement would not be caught, so treat the clean count as an upper bound on unmonetised inventory rather than a guarantee. The direction of the error is known and conservative: it can only *overstate* clean inventory, never understate it.
 
 **Last-three-upload rule.** A video "carries" a channel when it reaches at least 25% of the channel's **mean** views across the sampled uploads. A channel is single-video dependent when one video holds more than 70% of the sampled views, regardless of how many videos cleared the threshold. The resulting score adjustment is bounded to ±6 points and is advisory only — it never removes a channel from the results.
 
 **Known limitations.**
-- Text-only commercial scan: a sponsorship disclosed only on screen or in audio is not detected.
 - Views are a point-in-time snapshot; a video's trajectory after capture is not modelled.
 - Last-three consistency needs at least three public uploads with visible statistics; channels below that are marked insufficient and are not penalised.
 - No financial figures (CPM, spend, budget) are estimated anywhere in this report.

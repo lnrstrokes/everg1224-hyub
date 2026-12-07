@@ -140,6 +140,30 @@ export interface Mention {
   evergreenScore?: number;
   commentDraft: string;
   source?: string;
+  /**
+   * Comment-derived signals (purchase intent, sentiment). INFERRED, not
+   * measured fact — a keyword classifier over the top comments only. Absent
+   * when no comments were retrievable, which callers must treat as unknown.
+   */
+  commentIntent?: {
+    demandLevel: 'none' | 'low' | 'medium' | 'high' | 'unknown';
+    intentCount: number;
+    commentsScanned: number;
+    intentPhrases: string[];
+    intentExamples: string[];
+    insufficientData: boolean;
+  };
+  commentSentiment?: {
+    positive: number;
+    negative: number;
+    neutral: number;
+    commentsScanned: number;
+    positiveSharePct: number | null;
+    polarity: number | null;
+    insufficientData: boolean;
+    positiveExamples: string[];
+    negativeExamples: string[];
+  };
 }
 
 export interface SavedReport {

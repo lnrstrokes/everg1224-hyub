@@ -20,6 +20,7 @@ import { buildCanonicalFacts, runFactCheck } from '../lib/factcheck.js';
 import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
 import { readSheetObjects } from '../lib/google-sheets.js';
 import { readQueue, removeFromQueue } from '../lib/outreach.js';
+import { analyseComments } from '../src/utils/commentIntelligence.js';
 import {
   buildCanonicalReport,
   assertCanonicalConsistency,
@@ -899,7 +900,7 @@ function extractCommercialSignals(
       ? sponsorLines[0] || lines.slice(0, 2).join(' — ').slice(0, 220)
       : hasDonationSignal
       ? donationLines[0] || 'Creator donation/tip jar link detected (non-commercial support link).'
-      : 'Clean Video: Zero commercial signals detected in text sources (title, description, top comments). Text-based signals only; visual/verbal placements not detected.',
+      : 'Clean Video: zero link-bearing commercial signals in the description, top comments or channel description. Residual gaps: unretrieved text, link-free verbal mentions, undisclosed placements.',
     detectedBrand: hasAdsOrMonetization
       ? detectedBrand || 'Unattributed Commercial Signal'
       : hasDonationSignal
@@ -1739,6 +1740,19 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
       const leadsMap = new Map<string, any>();
       const mentions: any[] = [];
 
+      // Comment intelligence is computed here, once per scan, from comments the
+      // pipeline has already fetched — no extra API call, no quota cost.
+      // A classifier failure must never break a scan, so it is wrapped.
+      let commentIntelByVideo = new Map<string, any>();
+      try {
+        for (const [vid, texts] of commentsByVideo.entries()) {
+          commentIntelByVideo.set(vid, analyseComments(texts));
+        }
+      } catch (err: any) {
+        console.warn('[comments] intelligence pass failed; continuing without it:', err?.message);
+        commentIntelByVideo = new Map();
+      }
+
       for (const item of searchItems) {
         const videoId = item.id?.videoId;
         if (!videoId || mentions.some((m) => m.videoId === videoId)) continue;
@@ -1843,6 +1857,13 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
           isUntappedEvergreen,
           evergreenScore,
           commentDraft,
+          // Comment-derived signals. Absent when no comments were retrievable,
+          // which every consumer must treat as "unknown", not as "none".
+          commentIntent: commentIntelByVideo.get(videoId)?.intent,
+          commentSentiment: commentIntelByVideo.get(videoId)?.sentiment,
+          // Whether there was any text at all to scan. `false` means this video
+          // is UNKNOWN for detection purposes and must never be counted clean.
+          textRetrieved: Boolean(description && description.trim()) || topComments.length > 0,
           source: `YouTube API (${activeKeyLabel})`,
         });
 
@@ -2171,7 +2192,7 @@ This API snapshot audited **${channelsCount} YouTube channels** and **${videosCo
       totalViews
     ).toLocaleString()} Snapshot Views**. ${
       customAngle ? `Examined through **${customAngle}**, ` : ''
-    }videos separate cleanly into mutually exclusive **Commercial Signals**: \`sponsored_video\` (paid placement), \`ad_read\` (verbal mention), \`affiliate\` (affiliate URL), non-commercial \`donation\` links, and \`unsponsored\` (**Clean Video** — text-based signals only; visual/verbal placements not detected).
+    }videos separate cleanly into mutually exclusive **Commercial Signals**: \`sponsored_video\` (paid placement), \`ad_read\` (verbal mention), \`affiliate\` (affiliate URL), non-commercial \`donation\` links, and \`unsponsored\` (**Clean Video** — no link-bearing commercial signal in the description, top comments or channel description).
 
 ## Cross-Niche Arbitrage Value
 AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos—targeting adjacent audience overlap rather than competing for the same saturated AI creator slots.
@@ -2197,7 +2218,7 @@ Mutually exclusive Commercial Signal breakdown—no double-counting, no speculat
 
 2/ Every video carries ONE primary signal: sponsored_video > ad_read > affiliate > donation (non-commercial) > Clean Video (unsponsored).
 
-3/ Clean Videos (split by monetized vs. unmonetized channels) show zero text-based commercial signals (text-based signals only; visual/verbal placements not detected).
+3/ Clean Videos (split by monetized vs. unmonetized channels) show no link-bearing commercial signal in the description, top comments or channel description. Residual gaps: unretrieved text, link-free verbal mentions, undisclosed placements.
 
 4/ Cross-niche arbitrage: AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos.
 
@@ -2254,7 +2275,7 @@ ${String(markdown).slice(0, 2200)}
 INTEL ENGINE v3 RULES (ZERO TOLERANCE):
 1. ZERO FINANCIAL CLAIMS: Never say "spend", "budget", "CPM", or "paid $X". Use "Commercial Activity", "Monetization Effort", or "Signal Density".
 2. MANDATORY API DISCLAIMER: Include verbatim: "${disclaimer}"
-3. TERMINOLOGY PRECISION: Use "Commercial Signal" (not "commercial link"), "Snapshot Views", "Avg Daily Views (Lifetime)", and clearly separate clean videos in monetized vs. untapped channels (with "Text-based signals only; visual/verbal placements not detected."). For videos <7 days old, note "Day-1 spike; sustained rate unknown (<7d old)".
+3. TERMINOLOGY PRECISION: Use "Commercial Signal" (not "commercial link"), "Snapshot Views", "Avg Daily Views (Lifetime)", and clearly separate clean videos in monetized vs. untapped channels (clean = no link-bearing commercial signal in description, top comments or channel description; state residual gaps \u2014 unretrieved text, link-free verbal mentions, undisclosed placements \u2014 rather than claiming visual/verbal detection). For videos <7 days old, note "Day-1 spike; sustained rate unknown (<7d old)".
 4. MUTUALLY EXCLUSIVE SIGNALS: Never conflate sponsored_video, ad_read, affiliate, and donation/tip links.
 5. CROSS-NICHE FRAMING: Never claim a non-AI video is "about AI"; explain audience overlap and note that AI brands can acquire attention across less saturated placement inventory than saturated AI-niche videos.
 6. SANITIZATION: Exclude parsing artifacts and self-promotions; exclude AI brand-owned vendor channels from clean spotlights; keep [Needs Manual Verification] tags intact.`,

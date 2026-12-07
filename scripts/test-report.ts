@@ -152,9 +152,10 @@ const mentions = [
   for (const section of [
     '## 1. Executive Summary',
     '## 2. Signal Breakdown',
-    '## 6. Last-Three-Upload Consistency',
-    '## 7. Data Gaps & Missing Values',
-    '## 8. Methodology & Definitions',
+    '## 5. Comment Signals (Inferred — Not Measured)',
+    '## 7. Last-Three-Upload Consistency',
+    '## 8. Data Gaps & Missing Values',
+    '## 9. Methodology & Definitions',
     '## 10. Provenance Appendix',
   ]) {
     check(`section present: ${section}`, md.includes(section));
