@@ -19,6 +19,7 @@ export type SignalKey =
   | 'ad_read'
   | 'affiliate'
   | 'donation'
+  | 'unverified_commercial'
   | 'unsponsored';
 
 export type ReportVersion = 'v1' | 'v2' | 'v3';
@@ -373,10 +374,16 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
 
   // A pinned list cannot silently change between runs. If the incoming IDs
   // differ from the stored pin, that is a re-capture and must be recorded.
+  // A first capture has no prior pin to change: every ID is "new" only because
+  // nothing was pinned before. Treating that as a silent change made the very
+  // first report fail its own consistency check and refuse to publish.
+  const hasPriorPin = Array.isArray(pinnedVideoIds) && pinnedVideoIds.length > 0;
   const incomingSet = new Set(incomingIds);
-  const pinDropped = (pinnedVideoIds || []).filter((id) => !incomingSet.has(id));
-  const pinAdded = incomingIds.filter((id) => !new Set(pinnedVideoIds || []).has(id));
-  const pinChanged = pinDropped.length > 0 || pinAdded.length > 0;
+  const pinDropped = hasPriorPin ? pinnedVideoIds!.filter((id) => !incomingSet.has(id)) : [];
+  const pinAdded = hasPriorPin
+    ? incomingIds.filter((id) => !new Set(pinnedVideoIds!).has(id))
+    : [];
+  const pinChanged = hasPriorPin && (pinDropped.length > 0 || pinAdded.length > 0);
 
   // --- Velocity reconciliation (must actually execute) ----------------------
   const velocityCorrections: string[] = [];
@@ -405,6 +412,11 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
   // §2 and §3 cannot disagree: they are the same decision.
   const registryDemotions: string[] = [];
   const sponsoredUnattributed: { channelName: string; videoId: string; views: number | null }[] = [];
+  // A demoted affiliate link is NOT an affiliate signal, but its brand must
+  // still be disclosed in §3 as "unverified". Dropping the brand entirely hid
+  // it from the verification table, which is the opposite of what that table is
+  // for: the reader could no longer see WHY the link was not counted.
+  const demotedBrandSignals = new Map<string, { count: number; views: number }>();
 
   const classified = reconciled.map((m) => {
     const brand = String(m.brand || '').trim();
@@ -451,7 +463,15 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
         registryDemotions.push(
           `Demoted ${m.channelName} (${m.videoId}) affiliate → unsponsored: "${brand}" — ${why}.`
         );
-        return { ...m, signal: 'unsponsored' as SignalKey, brand: undefined };
+        const prev = demotedBrandSignals.get(brand) || { count: 0, views: 0 };
+        demotedBrandSignals.set(brand, {
+          count: prev.count + 1,
+          views: prev.views + Number(m.viewCount || 0),
+        });
+        // NOT clean: the link is commercial-looking but its brand has no
+        // documented program. It gets its own bucket so §2 totals still
+        // reconcile, and it is never counted as an affiliate signal.
+        return { ...m, signal: 'unverified_commercial' as SignalKey, brand };
       }
     }
     return m;
@@ -463,6 +483,7 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     'ad_read',
     'affiliate',
     'donation',
+    'unverified_commercial',
     'unsponsored',
   ];
   const buckets: CanonicalBucket[] = bucketKeys.map((key) => {
@@ -578,6 +599,23 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
       };
     })
     .sort((a, b) => b.views - a.views);
+
+  // Brands whose affiliate link was demoted are disclosed here as unverified so
+  // the reader can see the decision, even though §2 counts them in their own
+  // unverified_commercial bucket rather than as affiliate signals.
+  for (const [brand, v] of demotedBrandSignals) {
+    if (brandRows.some((r) => r.brand.toLowerCase() === brand.toLowerCase())) continue;
+    const check = verifyBrandAffiliate(brand);
+    brandRows.push({
+      brand,
+      count: v.count,
+      views: v.views,
+      signals: ['unverified_commercial'],
+      verification: check.verification,
+      evidence: check.evidence,
+    });
+  }
+  brandRows.sort((a, b) => b.views - a.views);
 
   const brands = {
     verified: brandRows.filter((b) => b.verification === 'verified'),
@@ -1048,14 +1086,14 @@ export function renderReportMarkdown(c: CanonicalReport): string {
 ${c.executiveSummary}
 
 - **Scope Boundary**: ${c.scope.searchConfigLine}
-- **Channels Audited**: ${c.totals.distinctChannels} · **Videos Analyzed**: ${c.totals.videos} · **Snapshot Views**: ${fmt(c.totals.views)}
+- **Channels Audited**: ${c.totals.distinctChannels} · **Videos Analyzed**: ${c.totals.videos} · **Snapshot Views**: ${fmt(c.totals.views)} [source: YouTube Data API v3 · videos.list @ ${c.capturedAtUtc}]
 - **Concentration**: ${c.concentration.topChannel ? `${c.concentration.topChannel} alone = ${c.concentration.topChannelPct}% of snapshot views` : 'n/a'}. Formula: ${c.concentration.formula}. Clean-video concentration: ${c.concentration.cleanFormula}. Count videos, not independent placements.
 
 ## 2. Signal Breakdown (Mutually Exclusive)
 - **Paid Placement (\`sponsored_video\`)**: ${b('sponsored_video').videos} videos · ${b('sponsored_video').views.toLocaleString()} Snapshot Views
 - **Ad Read Mention (\`ad_read\`)**: ${b('ad_read').videos} videos · ${b('ad_read').views.toLocaleString()} Snapshot Views
 - **Affiliate URL (\`affiliate\`)**: ${b('affiliate').videos} videos · ${b('affiliate').views.toLocaleString()} Snapshot Views${b('donation').videos > 0 ? `\n- **Creator Support (\`donation\` — Non-Commercial)**: ${b('donation').videos} videos · ${b('donation').views.toLocaleString()} Snapshot Views` : ''}
-${c.sponsoredUnattributed.length > 0 ? `- **Sponsored, brand unattributed**: ${c.sponsoredUnattributed.length} video(s) · ${c.sponsoredUnattributed.reduce((a, r) => a + Number(r.views || 0), 0).toLocaleString()} Snapshot Views — a sponsorship does not need an affiliate program, so these are NOT in the affiliate gate.\n` : ''}- **Clean Video (\`unsponsored\`)**: ${b('unsponsored').videos} videos · ${b('unsponsored').views.toLocaleString()} Snapshot Views — split into **${c.cleanSplit.monetized.videos} videos on ${c.cleanSplit.monetized.channels} monetized channel(s)** (${c.cleanSplit.monetized.views.toLocaleString()} views) and **${c.cleanSplit.untapped.videos} videos on ${c.cleanSplit.untapped.channels} untapped channel(s)** (${c.cleanSplit.untapped.views.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
+${c.sponsoredUnattributed.length > 0 ? `- **Sponsored, brand unattributed**: ${c.sponsoredUnattributed.length} video(s) · ${c.sponsoredUnattributed.reduce((a, r) => a + Number(r.views || 0), 0).toLocaleString()} Snapshot Views — a sponsorship does not need an affiliate program, so these are NOT in the affiliate gate.\n` : ''}${b('unverified_commercial').videos > 0 ? `- **Unverified Commercial (\`unverified_commercial\`)**: ${b('unverified_commercial').videos} videos · ${b('unverified_commercial').views.toLocaleString()} Snapshot Views — a commercial-looking link whose brand has no documented affiliate program. Counted separately, never as an affiliate signal, and never as clean.\n` : ''}- **Clean Video (\`unsponsored\`)**: ${b('unsponsored').videos} videos · ${b('unsponsored').views.toLocaleString()} Snapshot Views — split into **${c.cleanSplit.monetized.videos} videos on ${c.cleanSplit.monetized.channels} monetized channel(s)** (${c.cleanSplit.monetized.views.toLocaleString()} views) and **${c.cleanSplit.untapped.videos} videos on ${c.cleanSplit.untapped.channels} untapped channel(s)** (${c.cleanSplit.untapped.views.toLocaleString()} views). *(Text-based signals only; visual/verbal placements not detected.)*
 
 ## 3. Top Brands (Sanitized & Verified)
 *Only brands with a documented affiliate/sponsorship program are counted as affiliate brands.*
@@ -1076,7 +1114,7 @@ ${c.spotlight.evergreen.length ? c.spotlight.evergreen.map((r) => `- ${escapeMar
 - **Before it can be pitched**: run a separate search in the target vertical, audit it with these same rules, and report its own counts.
 
 ## 6. Last-Three-Upload Consistency
-*Advisory signal. Adjusts ranking by at most ±6 points and never removes a channel.*
+*Advisory signal. Adjusts ranking by at most ±6 points and never removes a channel from the results.*
 - **Channels analysed**: ${c.consistency.analysed}
 - **Consistent across all three uploads**: ${c.consistency.consistent}
 - **Single-video dependent**: ${c.consistency.singleVideoDependent}
@@ -1088,7 +1126,14 @@ ${c.spotlight.evergreen.length ? c.spotlight.evergreen.map((r) => `- ${escapeMar
 |---|---|---|---|---|---|
 ${consistencyTable || '| — | n/a | n/a | n/a | n/a | n/a |'}
 
-## 7. Data QA Log
+## 7. Data Gaps & Missing Values
+A missing value is reported as a gap, never rendered as a zero.
+${c.channelLedger.filter((r) => r.subscribers === null).map((r) => `- **${escapeMarkdownCell(r.channelName)}**: no subscriber count returned by the API (hidden or unavailable) — shown as n/a, not 0.`).join('\n')}
+${c.appendix.filter((r) => r.views === null).map((r) => `- **${escapeMarkdownCell(r.channelName)}** (${r.videoId}): no view count returned by the API — shown as n/a, not 0.`).join('\n')}
+${c.dataGaps.unanalysed.length ? c.dataGaps.unanalysed.map((u) => `- **${escapeMarkdownCell(u.channelName)}** (${fmt(u.views)} views): ${u.reason}`).join('\n') : ''}
+- **Channels in sample**: ${c.dataGaps.channelsInSample} · **analysed**: ${c.dataGaps.channelsAnalysed} · **unanalysed**: ${c.dataGaps.unanalysed.length}
+
+## 7b. Data QA Log
 ${c.qaLog.map((q) => `- **${q.rule}**: ${q.change} *(${q.reason})*`).join('\n')}
 ${c.velocityCorrections.length > 0 ? `\n**Velocity replacements:**\n${c.velocityCorrections.map((v) => `- ${v}`).join('\n')}` : ''}
 ${c.filterLog.length > 0 ? `\n**Filter actions:**\n${c.filterLog.map((f) => `- ${f.item}: ${f.reason}`).join('\n')}` : ''}
@@ -1112,7 +1157,17 @@ ${c.channelLedger.map((r) => `| ${escapeMarkdownCell(r.channelName)} | ${r.video
 - **Monetized Channel** = channel with ≥1 commercial signal detected across any audited video in this snapshot.
 - **Clean Video** = no commercial signal detected in title, description, or top comments. Text-only scan.
 
-## 9. Provenance Appendix
+**Last-three-upload rule.** A video "carries" a channel when it reaches at least 25% of the channel's **mean** views across the sampled uploads. A channel is single-video dependent when one video holds more than 70% of the sampled views, regardless of how many videos cleared the threshold. The resulting score adjustment is bounded to ±6 points and is advisory only — it never removes a channel from the results.
+
+**Known limitations.**
+- Text-only commercial scan: a sponsorship disclosed only on screen or in audio is not detected.
+- Views are a point-in-time snapshot; a video's trajectory after capture is not modelled.
+- Last-three consistency needs at least three public uploads with visible statistics; channels below that are marked insufficient and are not penalised.
+- No financial figures (CPM, spend, budget) are estimated anywhere in this report.
+
+**Sample size: ${c.totals.videos} videos** across ${c.totals.distinctChannels} channels.${c.totals.videos < 10 ? ' This is a small sample — treat every rate and share below as indicative, not representative of the wider market.' : ''}
+
+## 10. Provenance Appendix
 All ${c.totals.videos} analysed videos are listed below — not a truncated sample — each traceable to its video ID and API endpoint.
 
 | Channel | Video ID | Snapshot Views | Published | Age Label | Source |
