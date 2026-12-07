@@ -359,10 +359,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="p-4 rounded-xl bg-slate-950/50 border border-slate-800">
-            <span className="text-xs font-semibold text-cyan-400">03. Approach Creators &amp; Brands</span>
-            <div className="font-bold text-white text-sm mt-1">Outreach &amp; Comment Drafts</div>
+            <span className="text-xs font-semibold text-cyan-400">03. Approve Contacts</span>
+            <div className="font-bold text-white text-sm mt-1">Approved Leads &amp; CSV</div>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Queue overlapping or clean-video creators for sponsor roster invites, or pitch competing brands with factual snapshot view benchmarks.
+              Approve creators with an email or WhatsApp number, then download the filtered lead list as CSV for your separate email outreach app.
             </p>
           </div>
 

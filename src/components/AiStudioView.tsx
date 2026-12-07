@@ -45,7 +45,7 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ integrationStatus, o
 
   const templates = [
     'Which SaaS brands are actively sponsoring AI tool tutorials on YouTube right now?',
-    'Write a natural, non-spammy 2-sentence YouTube comment outreach template for tech reviewers.',
+    'Summarise the strongest clean-video opportunities for tech reviewers in this snapshot.',
     'What are typical 60-second YouTube integration CPM benchmarks for Tier 1 vs Tier 2 creators?',
     'Draft a sponsorship brief for a 45-second mid-roll integration in productivity software videos.',
   ];
@@ -106,7 +106,7 @@ export const AiStudioView: React.FC<AiStudioViewProps> = ({ integrationStatus, o
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
-            placeholder="Ask about active YouTube sponsors, outreach comment angles, or regional CPM rates..."
+            placeholder="Ask about active YouTube sponsors, clean-video opportunities, or regional CPM rates..."
             className="w-full bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-all resize-none"
           />
           <div className="flex justify-end">

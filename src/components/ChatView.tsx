@@ -286,7 +286,7 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
           <span>
             {isGroq
               ? 'Auditor has read_sheet only. It cannot write or approve — by design.'
-              : 'Analyst can initialise the sheet, scan YouTube, write rows and approve outreach leads.'}
+              : 'Analyst can initialise the sheet, scan YouTube, write rows and approve leads for CSV export.'}
           </span>
         </div>
       </div>

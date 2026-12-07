@@ -159,13 +159,15 @@ function geminiFunctionDeclarations(names: ToolName[]) {
     approve_outreach_lead: {
       name: 'approve_outreach_lead',
       description:
-        'Move a clean, non-institutional creator into the Outreach_Queue tab. Refuses institutional channels.',
+        'Add a clean, non-institutional creator to the Approved contacts list (Outreach_Queue) for CSV export. Refuses institutional channels. This tool never sends email.',
       parameters: {
         type: 'OBJECT',
         properties: {
           channelId: { type: 'STRING', description: 'Channel ID from the Analytics tab.' },
           channelName: { type: 'STRING', description: 'Channel name, if the ID is unknown.' },
           email: { type: 'STRING', description: 'Contact email, if known.' },
+          phone: { type: 'STRING', description: 'WhatsApp/phone number, if known.' },
+          whatsappLink: { type: 'STRING', description: 'Full wa.me link, if already known.' },
         },
       },
     },

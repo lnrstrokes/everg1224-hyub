@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Mention, DateWindow } from '../types';
 import { matchesDateWindow } from './MarketView';
-import { apiFetchJson } from '../utils/apiFetch';
 import {
   clusterMentionsByBrand,
   normalizeSignalType,
@@ -27,7 +26,6 @@ import {
   Calendar,
   CheckSquare,
   Square,
-  Send,
   FileText,
   Download,
   Layers,
@@ -42,9 +40,6 @@ interface MentionsViewProps {
   mentionsCount: number;
   initialMode?: 'all' | 'sponsored' | 'untapped';
   onCopySnippet: (snippet: string) => void;
-  onUpdateCommentDraft: (mentionId: string, draft: string) => void;
-  onCopyCommentDraft: (draft: string, channelName: string) => void;
-  onBulkMoveToOutreach: (selectedMentions: Mention[]) => void;
   onBulkSaveToReport: (selectedMentions: Mention[], label: string) => void;
   onExportSelectedMentionsCsv: (selectedMentions: Mention[]) => void;
 }
@@ -54,9 +49,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
   mentionsCount,
   initialMode = 'all',
   onCopySnippet,
-  onUpdateCommentDraft,
-  onCopyCommentDraft,
-  onBulkMoveToOutreach,
   onBulkSaveToReport,
   onExportSelectedMentionsCsv,
 }) => {
@@ -71,8 +63,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
-  const [refiningId, setRefiningId] = useState<string | null>(null);
 
   useEffect(() => {
     setMonetizationMode(initialMode);
@@ -156,37 +146,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleCopyComment = (m: Mention) => {
-    onCopyCommentDraft(m.commentDraft, m.channelName);
-    setCopiedCommentId(m.id);
-    setTimeout(() => setCopiedCommentId(null), 2000);
-  };
-
-  const handleRefineDraft = async (m: Mention) => {
-    setRefiningId(m.id);
-    try {
-      const { data } = await apiFetchJson('/api/ai/comment-draft', {
-        method: 'POST',
-        body: JSON.stringify({
-          channelName: m.channelName,
-          videoTitle: m.videoTitle,
-          detectedBrand: m.brand,
-          hasAds: Boolean(m.hasAdsOrMonetization),
-          snippet: m.snippet,
-          offerContext: m.hasAdsOrMonetization
-            ? 'adding channel to active sponsor roster'
-            : 'informing creator of adding channel to vetted roster eligible for paid brand sponsorship earnings',
-        }),
-      });
-      if (data.success && data.draft) {
-        onUpdateCommentDraft(m.id, data.draft);
-      }
-    } catch {
-      // keep existing draft
-    } finally {
-      setRefiningId(null);
-    }
-  };
 
   const formatViews = (v: number) => {
     if (v >= 1000000) return `${(v / 1000000).toFixed(2)}M`;
@@ -204,7 +163,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
             <h2 className="text-lg sm:text-xl font-bold text-white">Video Explorer &amp; Brand Clustering (Timestamps &amp; No-Ads)</h2>
           </div>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Inspect timestamped sponsor mentions, cluster repeat sponsors, or isolate high-traffic no-ads videos for Outreach &amp; Reports.
+            Inspect timestamped sponsor mentions, cluster repeat sponsors, or isolate high-traffic no-ads videos for Reports.
           </p>
         </div>
         <div className="px-4 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-300 text-xs sm:text-sm font-semibold shrink-0">
@@ -399,14 +358,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={() => onBulkMoveToOutreach(selectedMentions)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-sm transition-all"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Move to Outreach Queue</span>
-            </button>
-
-            <button
               onClick={() =>
                 onBulkSaveToReport(
                   selectedMentions,
@@ -473,14 +424,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onBulkMoveToOutreach(cluster.placements)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 text-xs font-semibold"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Queue Creators</span>
-                      </button>
                       <button
                         type="button"
                         onClick={() => setExpandedCluster(expandedCluster === cluster.brand ? null : cluster.brand)}
@@ -566,8 +509,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                 : `https://www.youtube.com/watch?v=${m.videoId}`;
             const plainVideoUrl = `https://www.youtube.com/watch?v=${m.videoId}`;
             const isCopied = copiedId === m.id;
-            const isCommentCopied = copiedCommentId === m.id;
-            const isRefining = refiningId === m.id;
 
             return (
               <div
@@ -747,59 +688,6 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Cold Outreach Comment Section Draft */}
-                <div className="pt-4 border-t border-slate-800/80 space-y-2.5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-bold text-cyan-300 uppercase tracking-wider">
-                      <MessageSquarePlus className="w-4 h-4 shrink-0" />
-                      <span>
-                        {m.hasAdsOrMonetization
-                          ? 'Cold Outreach Comment Draft (Creator Roster)'
-                          : 'Cold Outreach Comment Draft (Add No-Ads Creator to Sponsor Roster)'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        onClick={() => handleRefineDraft(m)}
-                        disabled={isRefining}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition-all disabled:opacity-50"
-                      >
-                        {isRefining ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="w-3.5 h-3.5" />
-                        )}
-                        <span>{isRefining ? 'Refining...' : 'Refine with Gemini'}</span>
-                      </button>
-
-                      <button
-                        onClick={() => handleCopyComment(m)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm transition-all"
-                      >
-                        {isCommentCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{isCommentCopied ? 'Comment Copied!' : 'Copy Comment Draft'}</span>
-                      </button>
-
-                      <a
-                        href={plainVideoUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition-all"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Open Video</span>
-                      </a>
-                    </div>
-                  </div>
-
-                  <textarea
-                    value={m.commentDraft}
-                    onChange={(e) => onUpdateCommentDraft(m.id, e.target.value)}
-                    rows={2}
-                    className="w-full bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-cyan-500 transition-all"
-                  />
-                </div>
               </div>
             );
           })}

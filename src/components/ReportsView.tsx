@@ -15,7 +15,6 @@ import {
   PenTool,
   Copy,
   Layers,
-  Send,
   Info,
 } from 'lucide-react';
 import { Lead, Mention, SavedReport, DateWindow } from '../types';
@@ -46,7 +45,6 @@ interface ReportsViewProps {
     adReportId?: string;
     untappedReportId?: string;
   } | void>;
-  onQueueOpportunityRows?: (rows: ChannelOpportunityRow[], label: string) => void;
   onExportOpportunityCsv?: (rows: ChannelOpportunityRow[], label: string) => void;
   onDeleteReport: (id: string) => void;
   onExportReportCsv: (report: SavedReport) => void;
@@ -55,7 +53,7 @@ interface ReportsViewProps {
   onNotify: (msg: string, type?: 'good' | 'bad' | 'info') => void;
 }
 
-type RepurposeFormat = 'article' | 'linkedin' | 'x_thread' | 'social_outreach';
+type RepurposeFormat = 'article' | 'linkedin' | 'x_thread';
 
 // Safe lightweight Markdown renderer without dangerouslySetInnerHTML
 function renderSafeMarkdown(md: string) {
@@ -173,7 +171,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onSelectReport,
   onGenerateAndSaveReport,
   onCreateDualComparisonReports,
-  onQueueOpportunityRows,
   onExportOpportunityCsv,
   onDeleteReport,
   onExportReportCsv,
@@ -318,7 +315,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     { id: 'article', label: 'Blog / SEO Article' },
     { id: 'linkedin', label: 'LinkedIn Post' },
     { id: 'x_thread', label: 'X / Twitter Thread' },
-    { id: 'social_outreach', label: 'Social DM / Outreach' },
   ];
 
   const report1 = savedReports.find((r) => r.id === compareReport1Id) || defaultAdReport || null;
@@ -640,18 +636,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               {/* Report Visual Studio (Data-Backed Watermarked PNG Generator) */}
               <ReportVisualStudio report={activeReport} onNotify={onNotify} />
 
-              {/* Unique Article & Social Media Outreach Generator */}
+              {/* Unique Article & Social Post Generator */}
               <div className="bg-gradient-to-br from-indigo-950/50 via-slate-900/80 to-slate-900/70 backdrop-blur-md rounded-2xl border border-indigo-500/30 p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
                       <PenTool className="w-4 h-4 text-indigo-400" />
                       <h4 className="text-sm sm:text-base font-bold text-white">
-                        Generate Unique Article &amp; Social Outreach (From Selected Report)
+                        Generate Unique Article &amp; Social Posts (From Selected Report)
                       </h4>
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Synthesizes 100% original articles, LinkedIn posts, X threads, and outreach messages grounded strictly in &quot;{activeReport.title}&quot;.
+                      Synthesizes 100% original articles, LinkedIn posts and X threads grounded strictly in &quot;{activeReport.title}&quot;.
                     </p>
                   </div>
                 </div>
@@ -860,25 +856,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <span>Export Comparison CSV ({filteredCompareRows.length})</span>
                     </button>
                   )}
-                  {onQueueOpportunityRows && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onQueueOpportunityRows(
-                          filteredCompareRows,
-                          compareSegment === 'overlapping_hybrid'
-                            ? 'Cross-Report Overlap: Hybrid Creator'
-                            : compareSegment === 'no_detected_ads'
-                            ? 'Report 2: No Detected Placements'
-                            : 'Cross-Report Comparison Selection'
-                        )
-                      }
-                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>Queue Segment ({filteredCompareRows.length})</span>
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -1046,7 +1023,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       <th className="py-3 px-4">Classification</th>
                       <th className="py-3 px-4 text-right">Report 1</th>
                       <th className="py-3 px-4 text-right">Report 2</th>
-                      <th className="py-3 px-5 text-right">Outreach</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 text-xs sm:text-sm">
@@ -1080,17 +1056,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-300">
                           {row.untappedVideos} vid · {formatViews(row.untappedViews)}
-                        </td>
-                        <td className="py-3 px-5 text-right">
-                          {onQueueOpportunityRows && (
-                            <button
-                              type="button"
-                              onClick={() => onQueueOpportunityRows([row], 'Cross-Report Comparison Match')}
-                              className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white text-xs font-medium border border-slate-700 transition-colors"
-                            >
-                              Queue
-                            </button>
-                          )}
                         </td>
                       </tr>
                     ))}

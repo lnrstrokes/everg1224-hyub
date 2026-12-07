@@ -7,28 +7,6 @@
       "maxDuration": 30
     }
   },
-  "crons": [
-    {
-      "path": "/api/cron/outreach",
-      "schedule": "0 14 * * *"
-    },
-    {
-      "path": "/api/cron/outreach",
-      "schedule": "0 15 * * *"
-    },
-    {
-      "path": "/api/cron/outreach",
-      "schedule": "0 16 * * *"
-    },
-    {
-      "path": "/api/cron/outreach",
-      "schedule": "0 17 * * *"
-    },
-    {
-      "path": "/api/cron/outreach",
-      "schedule": "0 18 * * *"
-    }
-  ],
   "headers": [
     {
       "source": "/sw.js",

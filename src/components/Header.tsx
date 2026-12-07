@@ -9,7 +9,6 @@ import {
   Rocket, 
   Cpu, 
   FileText, 
-  Send,
   Settings,
   Download,
   Lock,
@@ -20,7 +19,6 @@ interface HeaderProps {
   currentTab: TabType;
   onTabChange: (tab: TabType) => void;
   isOnline: boolean;
-  outreachCount: number;
   onInstallClick: () => void;
   canInstall: boolean;
   onLockApp?: () => void;
@@ -30,21 +28,19 @@ export const Header: React.FC<HeaderProps> = ({
   currentTab,
   onTabChange,
   isOnline,
-  outreachCount,
   onInstallClick,
   canInstall,
   onLockApp
 }) => {
   const navItems: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: 'leads', label: 'Leads & Creators', icon: <Users className="w-4 h-4" /> },
+    { id: 'leads', label: 'Leads', icon: <Users className="w-4 h-4" /> },
     { id: 'mentions', label: 'Brand Mentions', icon: <Tag className="w-4 h-4" /> },
     { id: 'market', label: 'Market Intel', icon: <TrendingUp className="w-4 h-4" /> },
     { id: 'queue', label: 'API Queue', icon: <Server className="w-4 h-4" /> },
     { id: 'strategy', label: 'Strategy Packs', icon: <Rocket className="w-4 h-4" /> },
     { id: 'ai', label: 'AI Command', icon: <Cpu className="w-4 h-4" /> },
     { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4" /> },
-    { id: 'outreach', label: 'Outreach', icon: <Send className="w-4 h-4" />, badge: outreachCount },
     { id: 'approve', label: 'Approve Leads', icon: <CheckCircle2 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];

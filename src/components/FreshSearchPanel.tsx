@@ -65,7 +65,7 @@ export const FreshSearchPanel: React.FC<FreshSearchPanelProps> = ({
   const stages = [
     { id: 1, label: 'Stage 1: Discover', sub: 'Cumulative 50–100+ batches' },
     { id: 2, label: 'Stage 2: Brand & Evergreen', sub: '30/60/90d & No-Ads filter' },
-    { id: 3, label: 'Stage 3: Creator & Brand Pitch', sub: 'Roster comments & B2B pitch' },
+    { id: 3, label: 'Stage 3: Approve Contacts', sub: 'Approve & export leads CSV' },
     { id: 4, label: 'Stage 4: Selectable Reports', sub: 'Sort, share & export CSV/PDF' },
   ];
 
