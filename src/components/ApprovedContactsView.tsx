@@ -13,6 +13,7 @@ import {
   Square,
   ArrowUpDown,
   CheckCircle,
+  Trash2,
 } from 'lucide-react';
 
 /**
@@ -79,6 +80,23 @@ function whatsappHref(r: ApprovedRow): string {
   return digits ? `https://wa.me/${digits}` : '';
 }
 
+/**
+ * WhatsApp deep link with a pre-filled first message.
+ *
+ * wa.me accepts a `text` query parameter that WhatsApp preloads into the
+ * composer — the user still has to press send, so this is a convenience, not
+ * an automated send. The message is deliberately short and non-presumptuous:
+ * it names the channel and asks whether they take sponsorships, without
+ * claiming a relationship or a budget that does not exist.
+ */
+function whatsappPrefillHref(r: ApprovedRow): string {
+  const base = whatsappHref(r);
+  if (!base) return '';
+  const text = `Hi ${r.channelName || 'there'} — I came across your channel and wanted to ask whether you take sponsored placements. Happy to share details if so.`;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}text=${encodeURIComponent(text)}`;
+}
+
 function matchesContact(r: ApprovedRow, filter: ContactFilter): boolean {
   const email = hasEmail(r);
   const wa = hasWhatsApp(r);
@@ -105,6 +123,53 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
   const [contactFilter, setContactFilter] = useState<ContactFilter>('contact');
   const [sortKey, setSortKey] = useState<SortKey>('newest');
   const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [removing, setRemoving] = useState<Record<string, boolean>>({});
+
+  /**
+   * Remove one lead from the approved list.
+   *
+   * Persists server-side (POST /api/outreach/remove deletes the sheet row), so
+   * the lead does not reappear on refresh. The row is dropped from local state
+   * only after the server confirms — an optimistic removal that silently failed
+   * would look like it worked and then come back, which is worse than a delay.
+   */
+  const removeLead = useCallback(
+    async (r: ApprovedRow) => {
+      if (!r.leadId) {
+        onNotify('This lead has no ID, so it cannot be removed. Refresh and try again.', 'bad');
+        return;
+      }
+      if (!window.confirm(`Remove ${r.channelName || 'this lead'} from the approved list?`)) return;
+
+      setRemoving((p) => ({ ...p, [r.leadId]: true }));
+      try {
+        const { res, data } = await apiFetchJson('/api/outreach/remove', {
+          method: 'POST',
+          body: JSON.stringify({ leadId: r.leadId }),
+        });
+        if (res.ok && data?.success) {
+          setRows((prev) => prev.filter((x) => x.leadId !== r.leadId));
+          setSelected((prev) => {
+            const next = { ...prev };
+            delete next[r.leadId];
+            return next;
+          });
+          onNotify(`${r.channelName || 'Lead'} removed from the approved list.`, 'good');
+        } else {
+          onNotify(data?.error || 'Could not remove that lead.', 'bad');
+        }
+      } catch {
+        onNotify('Could not reach the server.', 'bad');
+      } finally {
+        setRemoving((p) => {
+          const next = { ...p };
+          delete next[r.leadId];
+          return next;
+        });
+      }
+    },
+    [onNotify]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -129,6 +194,10 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    // The approved tab is a contact list, not a channel list. A lead with no
+    // email, phone or WhatsApp cannot be actioned from here, so it is excluded
+    // from the default view rather than shown as a dead row. The 'none' filter
+    // still exposes them, with the reason, so nothing is silently hidden.
     const list = rows.filter((r) => {
       if (!matchesContact(r, contactFilter)) return false;
       if (!q) return true;
@@ -372,6 +441,7 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
                   <th className="py-3 px-4">WhatsApp / Phone</th>
                   <th className="py-3 px-4">Last 3 Uploads</th>
                   <th className="py-3 px-4">Approved</th>
+                  <th className="py-3 px-3 w-12" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 text-sm">
@@ -393,6 +463,12 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
                       <td className="py-3.5 px-4 min-w-[180px]">
                         <div className="font-bold text-white">{r.channelName || 'Unnamed channel'}</div>
                         <div className="text-[11px] text-slate-400 font-mono truncate max-w-[220px]">{r.channelId}</div>
+                        {!hasEmail(r) && !hasWhatsApp(r) && (
+                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
+                            <AlertCircle className="w-2.5 h-2.5 shrink-0" />
+                            Excluded from outreach: no email, phone or WhatsApp on record
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         {hasEmail(r) ? (
@@ -406,10 +482,11 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
                       <td className="py-3.5 px-4">
                         {wa ? (
                           <a
-                            href={wa}
+                            href={whatsappPrefillHref(r)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-cyan-500/10 text-cyan-300 border border-cyan-500/20"
+                            title="Open WhatsApp with a pre-filled message"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 hover:bg-cyan-500/20 transition-colors"
                           >
                             <MessageCircle className="w-3 h-3 shrink-0" /> {r.phone || 'Open WhatsApp'}
                           </a>
@@ -423,6 +500,22 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
                       <td className="py-3.5 px-4 text-xs text-slate-400 whitespace-nowrap">
                         {r.approvedAt ? new Date(r.approvedAt).toLocaleDateString() : '—'}
                         <CheckCircle className="inline w-3 h-3 text-emerald-500 ml-1.5" />
+                      </td>
+                      <td className="py-3.5 px-3">
+                        <button
+                          type="button"
+                          onClick={() => removeLead(r)}
+                          disabled={Boolean(removing[r.leadId])}
+                          title="Remove from the approved list"
+                          aria-label={`Remove ${r.channelName}`}
+                          className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-40"
+                        >
+                          {removing[r.leadId] ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       </td>
                     </tr>
                   );

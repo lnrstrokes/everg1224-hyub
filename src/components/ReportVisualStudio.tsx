@@ -118,7 +118,7 @@ export const ReportVisualStudio: React.FC<ReportVisualStudioProps> = ({ report, 
       if (sig === 'unsponsored') {
         return `${effectiveMention.channelName} recorded ${(effectiveMention.viewCount || 0).toLocaleString()} snapshot views on "${
           effectiveMention.videoTitle
-        }" with zero detected text signals. Text-based signals only; visual/verbal placements not detected. (youtube.com/watch?v=${
+        }" with no link-bearing commercial signal in the description, top comments or channel description. Unretrieved text, link-free verbal mentions and undisclosed placements are not detectable. (youtube.com/watch?v=${
           effectiveMention.videoId
         }). ${disclaimer}`;
       }

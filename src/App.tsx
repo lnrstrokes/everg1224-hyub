@@ -30,6 +30,7 @@ import { ChatView } from './components/ChatView';
 import { OutreachApprovalView } from './components/OutreachApprovalView';
 import { AdminLockScreen } from './components/AdminLockScreen';
 import { ToastContainer, ToastMessage } from './components/Toast';
+import { PwaRefreshBanner } from './components/PwaRefreshBanner';
 import {
   apiFetchJson,
   clearAdminAuthToken,
@@ -841,12 +842,14 @@ export default function App() {
           onRefreshAuthStatus={fetchAuthStatus}
         />
         <ToastContainer toasts={toasts} />
+        <PwaRefreshBanner />
       </>
     );
   }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-blue-600 selection:text-white">
+      <PwaRefreshBanner />
       <Header
         currentTab={currentTab}
         onTabChange={setCurrentTab}

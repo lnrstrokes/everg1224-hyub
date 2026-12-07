@@ -195,6 +195,32 @@ export function verifyBrandAffiliate(brand: string): {
   };
 }
 
+/**
+ * Whether a brand is *covered* by the registry at all.
+ *
+ * This distinction matters and was previously invisible: "we checked this brand
+ * and it has no program" (`known_none`) is a researched statement, whereas "this
+ * brand is not in our 38-entry registry" (`unlisted`) is an admission of
+ * ignorance. Both are unverified for affiliate purposes, but only the first is
+ * evidence. Collapsing them into one bucket overstated coverage.
+ */
+export function brandCoverage(brand: string): 'documented' | 'known_none' | 'unlisted' {
+  const entry = lookupBrand(brand);
+  if (!entry) return 'unlisted';
+  return entry.program === 'documented' ? 'documented' : 'known_none';
+}
+
+/** Total entries in the registry, split by what we actually know. */
+export function registryCoverageStats(): {
+  total: number;
+  documented: number;
+  knownNone: number;
+} {
+  const entries = Object.values(BRAND_REGISTRY);
+  const documented = entries.filter((e) => e.program === 'documented').length;
+  return { total: entries.length, documented, knownNone: entries.length - documented };
+}
+
 /** Display name for a brand, falling back to the raw string. */
 export function canonicalBrandName(brand: string): string {
   return lookupBrand(brand)?.canonicalName || String(brand || '').trim();

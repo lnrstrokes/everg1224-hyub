@@ -77,8 +77,44 @@ export interface CrossNicheArbitrageInfo {
   pitchAngle: string;
 }
 
+/**
+ * Detection-scope statement (short form, for inline UI use).
+ *
+ * The engine scans video description, top comments and channel description.
+ * That is the *appropriate* detection channel rather than a compromise:
+ * sponsorship is link-bearing by nature — a paid placement has to surface a
+ * link, promo code or disclosure somewhere the viewer can act on it, and on
+ * YouTube that surface is the description or a pinned/top comment. A text scan
+ * therefore covers the class of sponsorship that is actionable for a buyer.
+ *
+ * It is not absolute. The residual gaps are stated explicitly so a reader can
+ * judge coverage rather than trust a blanket hedge.
+ */
 export const TEXT_ONLY_CLEAN_DISCLAIMER =
-  'Text-based signals only; visual/verbal placements not detected.';
+  'Link-bearing sponsorship detected via description, top comments and channel description. Residual gaps: unretrieved text, link-free verbal mentions, undisclosed placements.';
+
+/**
+ * Full detection-scope rationale (long form, for the generated report).
+ * Kept separate from the inline constant so the report can argue the premise
+ * while the UI stays terse.
+ */
+export const DETECTION_SCOPE_RATIONALE = {
+  premise:
+    'Sponsorship is link-bearing by nature. A paid placement must give the viewer somewhere to act — a tracked URL, an affiliate link, a promo code, or an explicit disclosure — and on YouTube that surface is the video description or a top/pinned comment. Scanning description, top comments and channel description therefore targets the class of sponsorship that is commercially actionable, rather than sampling an arbitrary subset of it.',
+  covered: [
+    'Affiliate and tracked links in the description or comments',
+    'Promo and discount codes',
+    'Explicit disclosure language ("sponsored by", "thanks to", "brought to you by", "paid promotion")',
+    'Brand mentions in top comments, including viewers naming a sponsor',
+    'The YouTube paid-product-placement API flag, where the uploader set it',
+  ],
+  residual: [
+    'Videos whose description or comments could not be retrieved (comments disabled, API quota exhausted, or the video removed between search and fetch) — these are reported as UNKNOWN, never as clean',
+    'Link-free verbal mentions with no description or comment trace',
+    'Undisclosed placements that carry no link, code or disclosure anywhere in text',
+    'On-screen visual placements (pinned logos, lower-thirds, product shots) with no textual trace',
+  ],
+} as const;
 
 export const EARLY_LAUNCH_GUARDRAIL =
   'Day-1 spike; sustained rate unknown (<7d old)';
@@ -91,7 +127,7 @@ export const EVIDENCE_STATUS_HINT: Record<EvidenceStatus, string> = {
   VERIFIED: 'Manually checked by a person. Automated detection is never counted here.',
   UNKNOWN: 'Not scanned. No description/comments were available for this video.',
   'NOT DETECTED':
-    'No text commercial signal found. Verbal/visual placements and pinned logos are not scanned — this does not mean the video is unmonetized.',
+    'No link-bearing commercial signal found in the description, top comments or channel description. Link-free verbal mentions, undisclosed placements and on-screen visuals leave no textual trace — this does not prove the video is unmonetized.',
 };
 
 /**
