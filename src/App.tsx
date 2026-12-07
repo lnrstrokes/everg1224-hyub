@@ -24,6 +24,7 @@ import { QueueView } from './components/QueueView';
 import { StrategyView } from './components/StrategyView';
 import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
+import { AudienceIntelView } from './components/AudienceIntelView';
 import { SettingsView } from './components/SettingsView';
 import { ChatView } from './components/ChatView';
 import { OutreachApprovalView } from './components/OutreachApprovalView';
@@ -35,7 +36,7 @@ import {
   setAdminAuthToken,
   setOnAuthRequiredHandler,
 } from './utils/apiFetch';
-import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored } from './utils/intelligence';
+import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored, normalizeMentionEvidence } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
@@ -366,7 +367,7 @@ export default function App() {
       }
 
       const incomingLeads: Lead[] = data.leads || [];
-      const incomingMentions: Mention[] = data.mentions || [];
+      const incomingMentions: Mention[] = (data.mentions || []).map(normalizeMentionEvidence);
 
       let addedMentionsCount = incomingMentions.length;
       let totalPoolMentions = incomingMentions.length;
@@ -966,6 +967,14 @@ export default function App() {
                 showToast(`Shareable summary for "${rep.title}" copied to clipboard!`);
               });
             }}
+            onNotify={showToast}
+          />
+        )}
+        {currentTab === 'intel' && (
+          <AudienceIntelView
+            leads={leads}
+            mentions={mentions}
+            lastQuery={lastQuery}
             onNotify={showToast}
           />
         )}

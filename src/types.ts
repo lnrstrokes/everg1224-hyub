@@ -7,6 +7,7 @@ export type TabType =
   | 'strategy'
   | 'ai'
   | 'reports'
+  | 'intel'
   | 'approve'
   | 'settings';
 export type ViewMode = 'table' | 'cards';

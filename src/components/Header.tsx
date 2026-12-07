@@ -9,6 +9,7 @@ import {
   Rocket, 
   Cpu, 
   FileText, 
+  Sparkles,
   Settings,
   Download,
   Lock,
@@ -41,6 +42,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'strategy', label: 'Strategy Packs', icon: <Rocket className="w-4 h-4" /> },
     { id: 'ai', label: 'AI Command', icon: <Cpu className="w-4 h-4" /> },
     { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4" /> },
+    { id: 'intel', label: 'Intel Report', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'approve', label: 'Approve Leads', icon: <CheckCircle2 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];

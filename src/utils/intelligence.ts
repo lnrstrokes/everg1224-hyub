@@ -83,6 +83,51 @@ export const TEXT_ONLY_CLEAN_DISCLAIMER =
 export const EARLY_LAUNCH_GUARDRAIL =
   'Day-1 spike; sustained rate unknown (<7d old)';
 
+export type EvidenceStatus = NonNullable<Mention['evidenceStatus']>;
+
+export const EVIDENCE_STATUS_HINT: Record<EvidenceStatus, string> = {
+  OBSERVED: 'Found directly in scanned text: title, description or top comments.',
+  INFERRED: 'Suggested by weak or indirect text signals; needs a human check before pitching.',
+  VERIFIED: 'Manually checked by a person. Automated detection is never counted here.',
+  UNKNOWN: 'Not scanned. No description/comments were available for this video.',
+  'NOT DETECTED':
+    'No text commercial signal found. Verbal/visual placements and pinned logos are not scanned — this does not mean the video is unmonetized.',
+};
+
+/**
+ * Derives an evidence status from the signals actually available.
+ * Auto-detection can never produce VERIFIED; only a human check counts as verified.
+ */
+export function deriveEvidenceStatus(
+  m: Pick<Mention, 'type' | 'hasAdsOrMonetization' | 'snippet' | 'brand' | 'code' | 'source' | 'evidenceStatus'>
+): EvidenceStatus {
+  if (m.evidenceStatus) return m.evidenceStatus;
+  const brand = m.brand || '';
+  const snippet = m.snippet || '';
+  const unscanned =
+    /oembed/i.test(m.source || '') ||
+    /needs youtube key|needs youtube api|add a youtube api key/i.test(`${brand} ${snippet}`);
+  const signal = normalizeSignalType(m.type, m.hasAdsOrMonetization, snippet, brand);
+  if (unscanned) return 'UNKNOWN';
+  if (signal === 'unsponsored' || signal === 'donation') return 'NOT DETECTED';
+  if (/needs manual verification/i.test(brand)) return 'INFERRED';
+  if (m.type === 'product_placement' || m.type === 'co_branding') return 'INFERRED';
+  if (signal === 'sponsored_video' && !m.code && !/sponsor|brought to you|in partnership|paid promotion/i.test(snippet)) {
+    return 'INFERRED';
+  }
+  return 'OBSERVED';
+}
+
+/** Resolves the stored status, falling back to a derived one for older saved data. */
+export function getEvidenceStatus(m: Mention): EvidenceStatus {
+  return m.evidenceStatus || deriveEvidenceStatus(m);
+}
+
+/** Stamps a derived evidence status onto mentions that do not carry one yet. */
+export function normalizeMentionEvidence(m: Mention): Mention {
+  return m.evidenceStatus ? m : { ...m, evidenceStatus: deriveEvidenceStatus(m) };
+}
+
 const KNOWN_SHORT_BRANDS = new Set([
   'ibm', 'hp', 'lg', 'aws', 'sap', 'wix', 'amd', 'arm', 'dji', 'obs', 'n8n', 'arc', 'hey',
 ]);
