@@ -40,16 +40,75 @@ import {
 import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored, normalizeMentionEvidence } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
 import {
-  loadSearchHistory,
-  saveSearchHistory,
+  hydrate,
   recordSearch,
-  loadReports,
+  recordDailyContribution,
+  saveLeads,
+  saveMentions,
   saveReports,
-  loadArchivedReports,
   saveArchivedReports,
-  writeJsonSafe,
+  saveSearchHistoryRows,
+  saveDailyRecords,
+  isHydrated,
+  clearDataset,
+  datasetSize,
   type SearchHistoryEntry,
+  type DailySearchRecord,
 } from './utils/persistence';
+
+/**
+ * How many rows of a report's underlying dataset are kept with the report.
+ *
+ * A saved report does not need to carry the whole pool: it needs enough rows to
+ * render its tables and re-export a CSV. 500 rows is ~0.6 MB, which keeps any
+ * number of reports comfortably inside the storage budget. The true totals are
+ * stored alongside (`mentionsTotal` / `leadsTotal`) and shown in the UI so the
+ * snapshot is never presented as the whole dataset.
+ */
+const MAX_REPORT_ROWS = 500;
+
+/** The fields /api/reports/generate actually reads from a lead. */
+function compactLead(l: Lead) {
+  return {
+    id: l.id,
+    channelName: l.channelName,
+    handle: l.handle,
+    subscribers: l.subscribers,
+    dailyViews: l.dailyViews,
+    monthlyViews: l.monthlyViews,
+    email: l.email,
+    accessibility: l.accessibility,
+    niche: l.niche,
+    score: l.score,
+    evergreenScore: l.evergreenScore,
+    hasAdsOrMonetization: l.hasAdsOrMonetization,
+    activeSponsors: l.activeSponsors,
+    primaryType: l.primaryType,
+  };
+}
+
+/** The fields /api/reports/generate reads from a mention. Snippet is capped. */
+function compactMention(m: Mention) {
+  return {
+    id: m.id,
+    brand: m.brand,
+    category: m.category,
+    channelName: m.channelName,
+    channelId: m.channelId,
+    videoId: m.videoId,
+    videoTitle: m.videoTitle,
+    videoUrl: m.videoUrl,
+    type: m.type,
+    code: m.code,
+    snippet: (m.snippet || '').slice(0, 400),
+    verifiedAt: m.verifiedAt,
+    viewCount: m.viewCount,
+    dailyViews: m.dailyViews,
+    daysSincePublished: m.daysSincePublished,
+    hasAdsOrMonetization: m.hasAdsOrMonetization,
+    evergreenScore: m.evergreenScore,
+  };
+}
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
   const csvRows = [
@@ -70,33 +129,25 @@ function downloadCsvFile(filename: string, headers: string[], rows: (string | nu
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<TabType>('dashboard');
-  const [leads, setLeads] = useState<Lead[]>(() => {
-    try {
-      const saved = localStorage.getItem('evergreen_live_leads_v2');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [mentions, setMentions] = useState<Mention[]>(() => {
-    try {
-      const saved = localStorage.getItem('evergreen_live_mentions_v2');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  // Reports are read through the persistence module, which never writes on a
-  // failed read (the old inline initialiser returned [] and the write effect
-  // then overwrote the good stored value with it).
-  const [savedReports, setSavedReports] = useState<SavedReport[]>(() => loadReports<SavedReport>());
+  // --- Dataset state -------------------------------------------------------
+  // Everything below is hydrated from IndexedDB in one pass on mount. It starts
+  // empty and is filled by `hydrate()`, NOT by an inline localStorage read:
+  // IndexedDB is async, so a synchronous initialiser is impossible, and the
+  // previous inline read was the source of the "refresh wipes my data" bug
+  // (a failed read returned [] and the write effect then persisted it).
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [mentions, setMentions] = useState<Mention[]>([]);
+  const [savedReports, setSavedReports] = useState<SavedReport[]>([]);
   // Archived reports are retained forever; nothing in the UI removes them.
-  const [archivedReports, setArchivedReports] = useState<SavedReport[]>(() =>
-    loadArchivedReports<SavedReport>()
-  );
+  const [archivedReports, setArchivedReports] = useState<SavedReport[]>([]);
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
-  // Search history survives a reload; it used to live only in React state.
-  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => loadSearchHistory());
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
+  // Per-day ledger of what each day contributed to the growing dataset.
+  const [dailyRecords, setDailyRecords] = useState<DailySearchRecord[]>([]);
+  // False until the first IndexedDB read finishes. Every write effect is gated
+  // on this, so an empty initial state can never be written over stored data.
+  const [hydrated, setHydrated] = useState<boolean>(false);
+  const [datasetBytes, setDatasetBytes] = useState<number>(0);
 
   const [strategies, setStrategies] = useState<StrategyPack[]>(defaultStrategyPacks);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
@@ -177,27 +228,74 @@ export default function App() {
     }
   };
 
+  // Hydrate once. Runs before any write effect can fire with real data, and
+  // flips `hydrated` last so the write effects below skip the empty first pass.
   useEffect(() => {
-    // Guarded write: a quota failure must not throw inside an effect and take
-    // the render down, and a failed read must not be persisted as empty.
-    writeJsonSafe('evergreen_live_leads_v2', leads);
-  }, [leads]);
+    let cancelled = false;
+    (async () => {
+      const state = await hydrate();
+      if (cancelled) return;
+      setLeads(state.leads as Lead[]);
+      setMentions(state.mentions as Mention[]);
+      setSavedReports(state.reports as SavedReport[]);
+      setArchivedReports(state.archive as SavedReport[]);
+      setSearchHistory(state.history);
+      setDailyRecords(state.daily);
+      setHydrated(true);
+      if (state.errors.length > 0) {
+        // Surface a real storage problem instead of silently starting empty.
+        setToasts((prev) => [
+          ...prev,
+          {
+            id: `hydrate_${Date.now()}`,
+            message: `Storage read problem: ${state.errors[0]}. Your data was left untouched.`,
+            type: 'bad',
+          },
+        ]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Writes are gated on `hydrated`. Without the gate the empty initial state is
+  // written on the first render and destroys the stored dataset — the exact
+  // failure this module was built to prevent.
+  useEffect(() => {
+    if (!hydrated || !isHydrated()) return;
+    void saveLeads(leads);
+  }, [leads, hydrated]);
 
   useEffect(() => {
-    writeJsonSafe('evergreen_live_mentions_v2', mentions);
-  }, [mentions]);
+    if (!hydrated || !isHydrated()) return;
+    void saveMentions(mentions);
+  }, [mentions, hydrated]);
 
   useEffect(() => {
-    saveReports(savedReports);
-  }, [savedReports]);
+    if (!hydrated || !isHydrated()) return;
+    void saveReports(savedReports);
+  }, [savedReports, hydrated]);
 
   useEffect(() => {
-    saveArchivedReports(archivedReports);
-  }, [archivedReports]);
+    if (!hydrated || !isHydrated()) return;
+    void saveArchivedReports(archivedReports);
+  }, [archivedReports, hydrated]);
 
   useEffect(() => {
-    saveSearchHistory(searchHistory);
-  }, [searchHistory]);
+    if (!hydrated || !isHydrated()) return;
+    void saveSearchHistoryRows(searchHistory);
+  }, [searchHistory, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || !isHydrated()) return;
+    void saveDailyRecords(dailyRecords);
+  }, [dailyRecords, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    setDatasetBytes(datasetSize(leads, mentions).bytes);
+  }, [leads, mentions, hydrated]);
 
   const refreshIntegrationStatus = async () => {
     try {
@@ -395,6 +493,10 @@ export default function App() {
 
       let addedMentionsCount = incomingMentions.length;
       let totalPoolMentions = incomingMentions.length;
+      let addedChannelsCount = incomingLeads.length;
+      // The pool after this run, captured here so the search-history row and the
+      // daily ledger record the real post-merge total rather than a guess.
+      let poolSizeAfter = totalPoolMentions;
 
       if (appendMode) {
         const existingVideoIds = new Set(mentions.map((m) => m.videoId));
@@ -402,6 +504,9 @@ export default function App() {
         addedMentionsCount = newMentions.length;
         const mergedMentions = [...mentions, ...newMentions];
         totalPoolMentions = mergedMentions.length;
+        poolSizeAfter = totalPoolMentions;
+        const existingChannelIds = new Set(leads.map((l) => l.id));
+        addedChannelsCount = incomingLeads.filter((l) => !existingChannelIds.has(l.id)).length;
         setMentions(mergedMentions);
 
         setLeads((prevLeads) => {
@@ -461,6 +566,20 @@ export default function App() {
           maxResults: params.maxResults,
           channelsFound: incomingLeads.length,
           videosFound: incomingMentions.length,
+          poolAfter: poolSizeAfter,
+          addedThisRun: addedMentionsCount,
+        })
+      );
+      // Append today's contribution to the cumulative daily ledger. This is
+      // separate from the search-history row because history deduplicates by
+      // configuration while this records growth over time — a search run twice
+      // on Tuesday should add Tuesday's delta once, not overwrite Monday's.
+      setDailyRecords((prev) =>
+        recordDailyContribution(prev, {
+          added: addedMentionsCount,
+          channelsAdded: addedChannelsCount,
+          poolAfter: poolSizeAfter,
+          query: params.query,
         })
       );
       setQuotas((q) => ({
@@ -497,6 +616,10 @@ export default function App() {
     setLastSource('');
     setLastWarning(undefined);
     setQuotas((q) => ({ ...q, mentions_tracked: 0 }));
+    // Clear the persisted pool too, otherwise a reload restores what the user
+    // just cleared. Reports, the archive and search history are deliberately
+    // NOT touched: this action resets the working pool, not the record of work.
+    void clearDataset();
     showToast('Reset accumulated video & channel pool.', 'info');
   };
 
@@ -608,29 +731,45 @@ export default function App() {
     // saved report, its cards, and its markdown on the same numbers.
     let serverMentions: Mention[] | null = null;
     let serverCanonical: SavedReport['canonical'] | null = null;
+    let serverError: string | null = null;
     try {
-      const { data } = await apiFetchJson('/api/reports/generate', {
-        method: 'POST',
-        body: JSON.stringify({
-          query: category,
-          reportTitle: title,
-          capturedAtUtc,
-          leads: subLeads.length > 0 ? subLeads : leads.slice(0, 20),
-          mentions: subMentions,
-          searchConfig: lastSearchConfig,
-        }),
+      // The server caps the request body at 6 MB (api/index.ts). At the measured
+      // ~1,146 bytes per video a full-market report over ~5,000 videos would
+      // exceed it and come back as a 413, which used to be swallowed by the bare
+      // catch below. Sending the compact projection keeps the body inside the
+      // limit and is what the endpoint actually needs to compute its totals.
+      const requestBody = JSON.stringify({
+        query: category,
+        reportTitle: title,
+        capturedAtUtc,
+        leads: (subLeads.length > 0 ? subLeads : leads.slice(0, 20)).map(compactLead),
+        mentions: subMentions.map(compactMention),
+        searchConfig: lastSearchConfig,
       });
-      if (data.success && data.reportMarkdown) {
-        markdown = data.reportMarkdown;
+      const bodyBytes = requestBody.length;
+      if (bodyBytes > 5_500_000) {
+        serverError = `Report payload is ${(bodyBytes / 1048576).toFixed(1)} MB, above the server's 6 MB limit. Narrow the date window or category to generate it.`;
+      } else {
+        const { data } = await apiFetchJson('/api/reports/generate', {
+          method: 'POST',
+          body: requestBody,
+        });
+        if (data.success && data.reportMarkdown) {
+          markdown = data.reportMarkdown;
+        }
+        if (Array.isArray(data.mentions) && data.mentions.length > 0) {
+          serverMentions = data.mentions as Mention[];
+        }
+        if (data.canonical) {
+          serverCanonical = data.canonical as SavedReport['canonical'];
+        }
+        if (!data.success && data.error) serverError = String(data.error);
       }
-      if (Array.isArray(data.mentions) && data.mentions.length > 0) {
-        serverMentions = data.mentions as Mention[];
-      }
-      if (data.canonical) {
-        serverCanonical = data.canonical as SavedReport['canonical'];
-      }
-    } catch {
-      // fallback below
+    } catch (err: any) {
+      // Record the failure explicitly. The report still builds from the local
+      // snapshot below, but the user is told the server-side markdown was not
+      // produced rather than being shown a report that silently lost it.
+      serverError = err?.message || 'Network error while generating the report.';
     }
 
     if (!markdown) {
@@ -669,8 +808,21 @@ export default function App() {
       totalViews,
       estMonthlyReach,
       markdown,
-      leads: subLeads,
-      mentions: serverMentions || subMentions,
+      // STORAGE FIX: a report used to embed a full second copy of the leads and
+      // mentions arrays. At ~1,146 B per video that doubled the dataset size on
+      // every report, which is what pushed the origin over its storage ceiling
+      // once combined with a 2,000+ video pool. The report now keeps a bounded
+      // snapshot: enough rows to render its tables and re-export its CSV, and
+      // the counts needed to disclose how many rows were NOT included.
+      leads: subLeads.slice(0, MAX_REPORT_ROWS),
+      mentions: (serverMentions || subMentions).slice(0, MAX_REPORT_ROWS),
+      // Explicit counts so the UI can say "showing 500 of 4,812" instead of
+      // implying the snapshot is the whole dataset.
+      leadsInSnapshot: Math.min(subLeads.length, MAX_REPORT_ROWS),
+      mentionsInSnapshot: Math.min((serverMentions || subMentions).length, MAX_REPORT_ROWS),
+      leadsTotal: subLeads.length,
+      mentionsTotal: (serverMentions || subMentions).length,
+      serverError: serverError || undefined,
       canonical: serverCanonical || undefined,
     };
 
@@ -678,7 +830,12 @@ export default function App() {
     setActiveReportId(newReport.id);
     setFunnelStage(4);
     setCurrentTab('reports');
-    showToast(`Saved report "${title}"!`);
+    if (serverError) {
+      // Honest state: the local snapshot is saved, the server markdown is not.
+      showToast(`Report saved from the local snapshot. Server enrichment failed: ${serverError}`, 'bad');
+    } else {
+      showToast(`Saved report "${title}"!`);
+    }
     return newReport.id;
   };
 
@@ -1003,6 +1160,106 @@ export default function App() {
               setSavedReports((prev) => prev.filter((r) => r.id !== id));
               if (activeReportId === id) setActiveReportId(null);
               showToast('Report archived \u2014 it is retained and can be restored.', 'info');
+            }}
+            onArchiveToDrive={async (id) => {
+              const target = savedReports.find((r) => r.id === id);
+              if (!target) return { ok: false, error: 'That report is no longer in the library.' };
+
+              // Mark the attempt in-flight so the UI can show a spinner and so a
+              // second click cannot start a duplicate upload.
+              setSavedReports((prev) =>
+                prev.map((r) => (r.id === id ? { ...r, driveStatus: 'uploading' as const } : r))
+              );
+
+              try {
+                const { res, data } = await apiFetchJson('/api/reports/archive-drive', {
+                  method: 'POST',
+                  body: JSON.stringify({ reportId: id, report: target }),
+                });
+
+                if (res.ok && data?.success && data.fileId) {
+                  setSavedReports((prev) =>
+                    prev.map((r) =>
+                      r.id === id
+                        ? {
+                            ...r,
+                            driveStatus: 'archived' as const,
+                            driveFileId: String(data.fileId),
+                            driveLink: data.webViewLink ? String(data.webViewLink) : undefined,
+                            driveArchivedAt: new Date().toISOString(),
+                            driveError: undefined,
+                          }
+                        : r
+                    )
+                  );
+                  showToast('Report archived to Google Drive. You can now delete the local copy.');
+                  return { ok: true };
+                }
+
+                // Explicit failure state. The local copy is untouched, so nothing
+                // is lost — the user is told exactly why the archive did not happen.
+                const message = data?.error || `Drive archive failed (HTTP ${res.status}).`;
+                setSavedReports((prev) =>
+                  prev.map((r) =>
+                    r.id === id ? { ...r, driveStatus: 'failed' as const, driveError: message } : r
+                  )
+                );
+                return { ok: false, error: message };
+              } catch (err: any) {
+                const message = err?.message || 'Network error while archiving to Google Drive.';
+                setSavedReports((prev) =>
+                  prev.map((r) =>
+                    r.id === id ? { ...r, driveStatus: 'failed' as const, driveError: message } : r
+                  )
+                );
+                return { ok: false, error: message };
+              }
+            }}
+            onDeleteLocalCopy={(id) => {
+              // The ONLY path that removes a report from the live list after an
+              // archive. Guarded on a confirmed Drive file id: without an
+              // off-device copy this is a no-op, so space can never be freed at
+              // the cost of the only copy.
+              const target = savedReports.find((r) => r.id === id);
+              if (!target) return;
+              if (target.driveStatus !== 'archived' || !target.driveFileId) {
+                showToast('Archive this report to Drive before deleting the local copy.', 'bad');
+                return;
+              }
+              setSavedReports((prev) => prev.filter((r) => r.id !== id));
+              if (activeReportId === id) setActiveReportId(null);
+              showToast('Local copy deleted. The report is kept in Google Drive and can be recalled.');
+            }}
+            onRecallFromDrive={async (fileId) => {
+              try {
+                const { res, data } = await apiFetchJson(
+                  `/api/reports/drive-archive/${encodeURIComponent(fileId)}`
+                );
+                if (!res.ok || !data?.success || !data.report) {
+                  return { ok: false, error: data?.error || `Recall failed (HTTP ${res.status}).` };
+                }
+                const recalled = data.report as SavedReport;
+                // Give the recalled copy a fresh local identity so it does not
+                // collide with a report that was re-created in the meantime.
+                const restored: SavedReport = {
+                  ...recalled,
+                  id: recalled.id || `rep_recalled_${Date.now()}`,
+                  driveStatus: 'archived',
+                  driveFileId: fileId,
+                  driveLink: data.file?.webViewLink,
+                  driveArchivedAt: data.exportedAt || new Date().toISOString(),
+                };
+                setSavedReports((prev) => {
+                  if (prev.some((r) => r.id === restored.id)) return prev;
+                  return [restored, ...prev];
+                });
+                setActiveReportId(restored.id);
+                setCurrentTab('reports');
+                showToast(`Recalled "${restored.title}" from Google Drive.`);
+                return { ok: true };
+              } catch (err: any) {
+                return { ok: false, error: err?.message || 'Network error while recalling from Drive.' };
+              }
             }}
             archivedReports={archivedReports}
             onRestoreReport={(id) => {

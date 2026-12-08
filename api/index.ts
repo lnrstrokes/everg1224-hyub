@@ -15,7 +15,7 @@ import {
 } from '../lib/settings.js';
 import { KeyManager, httpError } from '../lib/key-manager.js';
 import { getSpreadsheetMeta, parseServiceAccount } from '../lib/google-sheets.js';
-import { uploadJsonToDrive } from '../lib/google-drive.js';
+import { uploadJsonToDrive, uploadReportFile, listArchiveFiles, downloadArchiveFile, DriveError } from '../lib/google-drive.js';
 import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from '../lib/ai-chat.js';
 import { buildCanonicalFacts, runFactCheck } from '../lib/factcheck.js';
 import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
@@ -3384,6 +3384,126 @@ app.post('/api/reports/backup-drive', requireAdminAuth, async (req, res) => {
       success: false,
       error: err?.message || 'Could not back up the archive to Google Drive.',
     });
+  }
+});
+
+// --- Google Drive report archive: archive / list / recall --------------------
+//
+// These three routes back the "archive to Drive, delete locally, recall later"
+// flow. Each archived report is its own Drive file, so one recall, one delete
+// and one failure all affect a single report rather than the whole archive.
+//
+// IMPORTANT CAVEAT, stated in the response so the UI can relay it: the file is
+// created by the SERVICE ACCOUNT, so it lands in the service account's Drive
+// (or a folder explicitly shared with it), not in the admin's personal Drive
+// unless GOOGLE_DRIVE_ARCHIVE_FOLDER_ID points at a folder shared to that
+// account. The UI says so next to the button rather than implying otherwise.
+
+/** Maps a DriveError to a stable HTTP status + machine-readable code. */
+function sendDriveError(res: Response, err: any) {
+  if (err instanceof DriveError) {
+    return res.status(err.status).json({ success: false, code: err.code, error: err.message });
+  }
+  return res.status(500).json({
+    success: false,
+    code: 'upload_failed',
+    error: err?.message || 'Could not complete the Google Drive operation.',
+  });
+}
+
+// Archives ONE report to Drive as its own file. Returns the file id, which the
+// client stores on the report so a later recall can address it directly.
+app.post('/api/reports/archive-drive', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      code: 'not_configured',
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  const report = req.body?.report;
+  const reportId = String(req.body?.reportId || report?.id || '').trim();
+  if (!report || typeof report !== 'object') {
+    return res.status(400).json({ success: false, code: 'upload_failed', error: 'report is required.' });
+  }
+  if (!reportId) {
+    return res.status(400).json({ success: false, code: 'upload_failed', error: 'reportId is required.' });
+  }
+
+  try {
+    const result = await uploadReportFile(sa, {
+      reportId,
+      title: String(report.title || reportId),
+      payload: report,
+      folderId:
+        (typeof req.body?.folderId === 'string' && req.body.folderId.trim()) ||
+        (process.env.GOOGLE_DRIVE_ARCHIVE_FOLDER_ID || '').trim() ||
+        undefined,
+    });
+    res.json({
+      success: true,
+      ...result,
+      reportId,
+      // Surfaced so the UI can be honest about where the file actually lives.
+      storageNote:
+        'Saved by the configured Google service account. If you do not see it in your own Drive, share a folder with that service account and set it as the archive folder.',
+    });
+  } catch (err: any) {
+    sendDriveError(res, err);
+  }
+});
+
+// Lists the archived report files this app created.
+app.get('/api/reports/drive-archive', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      code: 'not_configured',
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  try {
+    const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken : undefined;
+    const pageSize = Number(req.query.pageSize) || 50;
+    const result = await listArchiveFiles(sa, {
+      pageToken,
+      pageSize,
+      folderId: (process.env.GOOGLE_DRIVE_ARCHIVE_FOLDER_ID || '').trim() || undefined,
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    sendDriveError(res, err);
+  }
+});
+
+// Recalls one archived report by Drive file id.
+app.get('/api/reports/drive-archive/:fileId', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      code: 'not_configured',
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  const fileId = String(req.params.fileId || '').trim();
+  if (!fileId) {
+    return res.status(400).json({ success: false, code: 'not_found', error: 'fileId is required.' });
+  }
+
+  try {
+    const result = await downloadArchiveFile(sa, fileId);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    sendDriveError(res, err);
   }
 });
 

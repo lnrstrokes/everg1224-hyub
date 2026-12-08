@@ -198,8 +198,22 @@ export interface SavedReport {
   estMonthlyReach: number;
   recentViews7d?: number;
   markdown: string;
+  /**
+   * A BOUNDED snapshot of the rows this report was built from (see
+   * MAX_REPORT_ROWS). It is deliberately not the full dataset: a report used to
+   * embed a second complete copy of the pool, which doubled storage on every
+   * report and pushed a 2,000+ video install past its quota.
+   * `leadsInSnapshot` / `mentionsInSnapshot` and `leadsTotal` / `mentionsTotal`
+   * disclose the difference so the snapshot is never shown as the whole set.
+   */
   leads: Lead[];
   mentions: Mention[];
+  leadsInSnapshot?: number;
+  mentionsInSnapshot?: number;
+  leadsTotal?: number;
+  mentionsTotal?: number;
+  /** Set when server-side enrichment failed; the snapshot below is still valid. */
+  serverError?: string;
   /**
    * The canonical report object this report was built from. When present, the
    * card, executive summary and body all render from it — never recomputed.
@@ -210,6 +224,24 @@ export interface SavedReport {
    * "delete" archives, and the archive has no removal path in the app.
    */
   archivedAt?: string;
+  /**
+   * Google Drive archive state for this report.
+   *  - 'uploading' — an upload is in flight; the local copy must stay.
+   *  - 'archived'  — a Drive copy exists and is confirmed by file id; the local
+   *                  copy may be deleted to reclaim space.
+   *  - 'failed'    — the last upload attempt failed; the local copy stays and the
+   *                  reason is in `driveError`.
+   * Absent means it has never been uploaded.
+   */
+  driveStatus?: 'uploading' | 'archived' | 'failed';
+  /** Drive file id, present once the archive upload succeeded. */
+  driveFileId?: string;
+  /** Link to the Drive copy, for the "open in Drive" action. */
+  driveLink?: string;
+  /** ISO timestamp of the last successful archive upload. */
+  driveArchivedAt?: string;
+  /** Human-readable reason the last upload failed. */
+  driveError?: string;
 }
 
 export interface ApiQueueItem {
