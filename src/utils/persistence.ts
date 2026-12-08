@@ -39,6 +39,7 @@ const IDB = {
   archive: 'archive',
   history: 'history',
   daily: 'daily',
+  savedSearches: 'savedSearches',
 } as const;
 
 /** Legacy localStorage keys, still read once for migration. */
@@ -96,6 +97,94 @@ export interface DailySearchRecord {
   queries: string[];
 }
 
+/**
+ * A saved search: a snapshot of one completed search, kept locally so it can be
+ * re-queried from the library with no fresh scan and no paid API call.
+ *
+ * The id is the same configuration key `recordSearch` uses, plus the UTC date.
+ * That is what makes repeated daily runs collapse into one entry instead of
+ * accumulating copies: saving the same configuration on the same day replaces
+ * the existing row rather than appending a second one.
+ */
+export interface SavedSearch {
+  /** `${configKey}@${YYYY-MM-DD}` — stable per configuration per day. */
+  id: string;
+  query: string;
+  order: string;
+  regionCode: string;
+  dateWindow: string;
+  maxResults: number;
+  /** UTC date the snapshot was taken, YYYY-MM-DD. */
+  savedOn: string;
+  savedAt: string;
+  channelsFound: number;
+  videosFound: number;
+  /** The snapshot itself, so the library can answer queries offline. */
+  leads: unknown[];
+  mentions: unknown[];
+}
+
+/** Builds the stable per-configuration-per-day id used to collapse duplicates. */
+export function savedSearchId(
+  params: { query: string; order: string; regionCode: string; dateWindow: string; maxResults: number },
+  at: Date = new Date()
+): string {
+  const configKey = [
+    params.query.trim().toLowerCase(),
+    params.order,
+    params.regionCode,
+    params.dateWindow,
+    params.maxResults,
+  ].join('|');
+  const day = at.toISOString().substring(0, 10);
+  return `${configKey}@${day}`;
+}
+
+/**
+ * Saves a search snapshot, replacing any same-configuration entry from the same
+ * day. Returns the new list, newest first.
+ */
+export function saveSearchSnapshot(
+  rows: SavedSearch[],
+  entry: Omit<SavedSearch, 'id' | 'savedOn' | 'savedAt'>,
+  at: Date = new Date()
+): SavedSearch[] {
+  const id = savedSearchId(entry, at);
+  const savedOn = at.toISOString().substring(0, 10);
+  const next: SavedSearch = { ...entry, id, savedOn, savedAt: at.toISOString() };
+  return [next, ...rows.filter((r) => r.id !== id)].sort((a, b) =>
+    a.savedAt < b.savedAt ? 1 : -1
+  );
+}
+
+/**
+ * Local, token-free query over saved searches. Pure string matching over the
+ * stored snapshot — no network call, no API key, no quota.
+ */
+export function querySavedSearches(
+  rows: SavedSearch[],
+  term: string
+): Array<SavedSearch & { matchedLeads: number; matchedMentions: number }> {
+  const needle = term.trim().toLowerCase();
+  if (!needle) return rows.map((r) => ({ ...r, matchedLeads: r.leads.length, matchedMentions: r.mentions.length }));
+
+  return rows
+    .map((r) => {
+      const matchedLeads = (r.leads as any[]).filter((l) =>
+        [l?.channelName, l?.handle, l?.niche, l?.email, l?.topVideoTitle]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(needle))
+      ).length;
+      const matchedMentions = (r.mentions as any[]).filter((m) =>
+        [m?.channelName, m?.videoTitle, m?.brand, m?.category]
+          .filter(Boolean)
+          .some((v) => String(v).toLowerCase().includes(needle))
+      ).length;
+      return { ...r, matchedLeads, matchedMentions };
+    })
+    .filter((r) => r.matchedLeads > 0 || r.matchedMentions > 0 || r.query.toLowerCase().includes(needle));
+}
+
 // --- Hydration state ------------------------------------------------------
 
 let hydrated = false;
@@ -120,6 +209,7 @@ export interface HydratedState {
   archive: unknown[];
   history: SearchHistoryEntry[];
   daily: DailySearchRecord[];
+  savedSearches: SavedSearch[];
   /** Per-collection read failures, surfaced to the UI instead of hidden. */
   errors: string[];
 }
@@ -145,6 +235,7 @@ export async function hydrate(): Promise<HydratedState> {
   const reports = await read<unknown[]>(IDB.reports, LEGACY.reports, []);
   const archive = await read<unknown[]>(IDB.archive, LEGACY.archive, []);
   const history = await read<SearchHistoryEntry[]>(IDB.history, LEGACY.history, []);
+  const savedSearches = await read<SavedSearch[]>(IDB.savedSearches, '', []);
   // Daily records were never in localStorage; a legacy install back-fills from
   // its history so the day view is not empty after migration.
   let daily = await read<DailySearchRecord[]>(IDB.daily, '', []);
@@ -167,8 +258,13 @@ export async function hydrate(): Promise<HydratedState> {
     archive: Array.isArray(archive) ? archive : [],
     history: Array.isArray(history) ? history.filter(isValidHistoryRow) : [],
     daily: Array.isArray(daily) ? daily : [],
+    savedSearches: Array.isArray(savedSearches) ? savedSearches.filter(isValidSavedSearch) : [],
     errors,
   };
+}
+
+function isValidSavedSearch(r: any): boolean {
+  return r && typeof r === 'object' && typeof r.id === 'string' && typeof r.query === 'string';
 }
 
 function isValidHistoryRow(r: any): boolean {
@@ -274,6 +370,7 @@ export const saveMentions = (rows: unknown[]) => saveCollection('mentions', rows
 export const saveReports = <T>(rows: T[]) => saveCollection('reports', rows);
 export const saveArchivedReports = <T>(rows: T[]) => saveCollection('archive', rows);
 export const saveDailyRecords = (rows: DailySearchRecord[]) => saveCollection('daily', rows);
+export const saveSavedSearches = (rows: SavedSearch[]) => saveCollection('savedSearches', rows);
 
 export function saveSearchHistoryRows(rows: SearchHistoryEntry[]): Promise<boolean> {
   return saveCollection('history', rows.slice(0, MAX_HISTORY_ENTRIES));

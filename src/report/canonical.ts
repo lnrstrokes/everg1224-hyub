@@ -205,7 +205,14 @@ export interface CanonicalReport {
   };
   consistency: {
     rows: CanonicalConsistencyRow[];
+    /** Channels in the sample that were actually scanned for last-three data. */
     analysed: number;
+    /** Channels in the sample that were NOT scanned (per-run cap, not a quality verdict). */
+    notScanned: number;
+    /** Distinct channels in the sample. analysed + notScanned === totalChannels. */
+    totalChannels: number;
+    /** analysed / totalChannels, 0-100, one decimal. */
+    coveragePct: number;
     consistent: number;
     singleVideoDependent: number;
     insufficient: number;
@@ -616,7 +623,17 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
   };
 
   // --- Consistency table ---------------------------------------------------
+  // `leads` is one row per channel, so its length is the sample size. Channels
+  // without `lastThree` were not scanned (the per-run scan cap), which is a
+  // coverage fact, not a quality judgement — it is counted and disclosed rather
+  // than silently dropped from the table.
   const withLastThree = leads.filter((l: any) => l?.lastThree);
+  const consistencyTotalChannels = leads.length;
+  const consistencyNotScanned = Math.max(0, consistencyTotalChannels - withLastThree.length);
+  const consistencyCoveragePct =
+    consistencyTotalChannels > 0
+      ? Number(((withLastThree.length / consistencyTotalChannels) * 100).toFixed(1))
+      : 0;
   const consistencyRows: CanonicalConsistencyRow[] = withLastThree.map((l: any) => ({
     channelName: l.channelName,
     consistency: l.lastThree.consistency,
@@ -974,6 +991,9 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     consistency: {
       rows: consistencyRows,
       analysed: withLastThree.length,
+      notScanned: consistencyNotScanned,
+      totalChannels: consistencyTotalChannels,
+      coveragePct: consistencyCoveragePct,
       consistent: consistencyRows.filter((r) => r.consistency === 'consistent').length,
       singleVideoDependent: consistencyRows.filter((r) => r.consistency === 'single_video_dependent').length,
       insufficient: consistencyRows.filter((r) => r.consistency === 'insufficient_data').length,
@@ -1149,6 +1169,18 @@ export function assertCanonicalConsistency(c: CanonicalReport): void {
     failures.push('pinAudit.ids disagrees with pinnedVideoIds.');
   }
 
+  // --- Consistency coverage must reconcile: analysed + notScanned = total.
+  if (c.consistency.analysed + c.consistency.notScanned !== c.consistency.totalChannels) {
+    failures.push(
+      `Consistency coverage does not reconcile: ${c.consistency.analysed} analysed + ${c.consistency.notScanned} not scanned ≠ ${c.consistency.totalChannels} total channels.`
+    );
+  }
+  if (c.consistency.rows.length !== c.consistency.analysed) {
+    failures.push(
+      `Consistency table has ${c.consistency.rows.length} row(s) but ${c.consistency.analysed} channel(s) are reported as analysed.`
+    );
+  }
+
   // --- Data gaps must reconcile: analysed + unanalysed = in sample.
   if (c.dataGaps.channelsAnalysed + c.dataGaps.unanalysed.length !== c.dataGaps.channelsInSample) {
     failures.push(
@@ -1267,12 +1299,16 @@ ${(() => {
 
 ## 7. Last-Three-Upload Consistency
 *Advisory signal. Adjusts ranking by at most ±6 points and never removes a channel from the results.*
+
+**Scan coverage: ${c.consistency.analysed} of ${c.consistency.totalChannels} channels scanned (${c.consistency.coveragePct}%).** ${c.consistency.notScanned} channel(s) were not scanned — this is a per-run scan cap, not a quality verdict, and it is stated here rather than hidden.
+
 - **Channels analysed**: ${c.consistency.analysed}
+- **Channels not scanned**: ${c.consistency.notScanned}
 - **Consistent across all three uploads**: ${c.consistency.consistent}
 - **Single-video dependent**: ${c.consistency.singleVideoDependent}
 - **Insufficient data (not penalised)**: ${c.consistency.insufficient}
 
-*${c.consistency.rows.length} channel(s) with last-three data shown below, out of ${c.totals.distinctChannels} distinct channels in the sample. ${c.totals.distinctChannels - c.consistency.rows.length} channel(s) had no last-three data and are not listed.*
+*${c.consistency.rows.length} channel(s) with last-three data shown below, out of ${c.consistency.totalChannels} distinct channels in the sample. The remaining ${c.consistency.notScanned} were not scanned and are counted above, not silently omitted.*
 
 | Channel | Consistency | Videos above threshold | Threshold (views) | Top video share | Score adj. |
 |---|---|---|---|---|---|
