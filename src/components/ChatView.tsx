@@ -128,6 +128,12 @@ export const ChatView: React.FC<ChatViewProps> = ({ onNotify }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // This write was already wrapped, but it shared the same origin quota as the
+    // dataset: once the pool filled localStorage the transcript silently stopped
+    // persisting. The dataset has since moved to IndexedDB, so this key now has
+    // the quota to itself. Still guarded — a blocked-storage browser must not
+    // break the chat.
+    if (!messages.length && !model) return;
     try {
       localStorage.setItem(
         TRANSCRIPT_KEY,

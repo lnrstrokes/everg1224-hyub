@@ -17,6 +17,10 @@ import {
   Layers,
   Info,
   HardDriveDownload,
+  CloudUpload,
+  CloudDownload,
+  RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { Lead, Mention, SavedReport, DateWindow } from '../types';
 import { apiFetchJson } from '../utils/apiFetch';
@@ -48,6 +52,12 @@ interface ReportsViewProps {
   } | void>;
   onExportOpportunityCsv?: (rows: ChannelOpportunityRow[], label: string) => void;
   onDeleteReport: (id: string) => void;
+  /** Archive one report to Google Drive as its own file. Returns file id on success. */
+  onArchiveToDrive: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Delete the LOCAL copy only. Only permitted once driveStatus === 'archived'. */
+  onDeleteLocalCopy: (id: string) => void;
+  /** Recall a report from Drive by file id and merge it into the live list. */
+  onRecallFromDrive: (fileId: string) => Promise<{ ok: boolean; error?: string }>;
   /** Reports moved to the archive. Retained forever; never removed. */
   archivedReports?: SavedReport[];
   onRestoreReport?: (id: string) => void;
@@ -177,6 +187,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onCreateDualComparisonReports,
   onExportOpportunityCsv,
   onDeleteReport,
+  onArchiveToDrive,
+  onDeleteLocalCopy,
+  onRecallFromDrive,
   archivedReports = [],
   onRestoreReport,
   onExportReportCsv,
@@ -195,6 +208,64 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   // a Drive failure never blocks the report UI.
   const [backingUp, setBackingUp] = useState(false);
   const [backupLink, setBackupLink] = useState<string | null>(null);
+
+  // --- Drive archive / recall ---------------------------------------------
+  // Per-report upload state, keyed by report id, so one report's spinner does
+  // not block another's button.
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [archiveErrors, setArchiveErrors] = useState<Record<string, string>>({});
+  // The Drive archive listing. `driveListState` is an explicit state rather
+  // than a boolean so "not connected" and "empty" are distinguishable.
+  const [driveFiles, setDriveFiles] = useState<
+    Array<{ fileId: string; name: string; webViewLink: string; createdTime?: string; reportId?: string }>
+  >([]);
+  const [driveListState, setDriveListState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [driveListError, setDriveListError] = useState<string | null>(null);
+  const [recallingId, setRecallingId] = useState<string | null>(null);
+
+  const loadDriveArchive = async () => {
+    setDriveListState('loading');
+    setDriveListError(null);
+    try {
+      const { res, data } = await apiFetchJson('/api/reports/drive-archive');
+      if (res.ok && data?.success) {
+        setDriveFiles(Array.isArray(data.files) ? data.files : []);
+        setDriveListState('ready');
+      } else {
+        setDriveListError(data?.error || 'Could not list the Drive archive.');
+        setDriveListState('error');
+      }
+    } catch (err: any) {
+      setDriveListError(err?.message || 'Network error while listing the Drive archive.');
+      setDriveListState('error');
+    }
+  };
+
+  const handleArchiveOne = async (id: string) => {
+    setArchivingId(id);
+    setArchiveErrors((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    const result = await onArchiveToDrive(id);
+    if (!result.ok) {
+      setArchiveErrors((prev) => ({ ...prev, [id]: result.error || 'Archive failed.' }));
+    } else {
+      // Refresh the listing so the recalled copy is immediately visible.
+      void loadDriveArchive();
+    }
+    setArchivingId(null);
+  };
+
+  const handleRecall = async (fileId: string) => {
+    setRecallingId(fileId);
+    const result = await onRecallFromDrive(fileId);
+    if (!result.ok) {
+      onNotify(result.error || 'Could not recall that report from Drive.', 'bad');
+    }
+    setRecallingId(null);
+  };
 
   const handleBackupToDrive = async () => {
     if (backingUp || archivedReports.length === 0) return;
@@ -594,6 +665,84 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             </div>
           )}
 
+          {/* Drive archive — browse and recall reports that were archived off-device. */}
+          <details
+            className="mt-3 rounded-xl bg-slate-950/50 border border-slate-800"
+            onToggle={(e) => {
+              // Lazy-load the listing the first time the panel is opened, so the
+              // page does not call Drive on every render.
+              if ((e.target as HTMLDetailsElement).open && driveListState === 'idle') {
+                void loadDriveArchive();
+              }
+            }}
+          >
+            <summary className="cursor-pointer select-none px-3.5 py-2.5 text-[11px] font-bold text-slate-300 hover:text-white flex items-center gap-1.5">
+              <CloudDownload className="w-3 h-3" />
+              Drive archive — recall a report
+            </summary>
+            <div className="px-3.5 pb-3 space-y-1.5 max-h-64 overflow-y-auto">
+              <div className="flex items-center gap-2 pb-1.5">
+                <button
+                  type="button"
+                  onClick={() => void loadDriveArchive()}
+                  disabled={driveListState === 'loading'}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-bold disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3 h-3 ${driveListState === 'loading' ? 'animate-spin' : ''}`} />
+                  {driveListState === 'loading' ? 'Loading…' : 'Refresh'}
+                </button>
+                <span className="text-[10px] text-slate-500">
+                  Files saved by the configured Google service account
+                </span>
+              </div>
+
+              {driveListState === 'error' && (
+                <div className="rounded-lg bg-rose-950/40 border border-rose-500/30 px-2.5 py-2 text-[10px] text-rose-200">
+                  {driveListError}
+                </div>
+              )}
+
+              {driveListState === 'ready' && driveFiles.length === 0 && (
+                <div className="text-[10px] text-slate-500 px-1 py-2">
+                  No archived reports in Drive yet. Use “Archive to Drive” on a report to create one.
+                </div>
+              )}
+
+              {driveFiles.map((f) => (
+                <div
+                  key={f.fileId}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-slate-200 truncate">{f.name}</div>
+                    <div className="text-[10px] text-slate-500">
+                      {f.createdTime ? f.createdTime.substring(0, 10) : '—'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <a
+                      href={f.webViewLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-1 rounded-md text-slate-400 hover:text-sky-300"
+                      title="Open in Drive"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void handleRecall(f.fileId)}
+                      disabled={recallingId === f.fileId}
+                      className="px-2 py-1 rounded-md bg-sky-600/20 hover:bg-sky-600/30 text-[10px] font-bold text-sky-300 border border-sky-500/30 disabled:opacity-60"
+                    >
+                      {recallingId === f.fileId ? 'Recalling…' : 'Recall'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </details>
+
           {/* Archive — reports are never destroyed, only moved here. */}
           {archivedReports.length > 0 && (
             <details className="mt-3 rounded-xl bg-slate-950/50 border border-slate-800">
@@ -717,15 +866,93 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <span>PDF</span>
                   </button>
 
+                  {/* Archive to Drive, then delete the local copy to free space.
+                      The delete button is only enabled once a Drive copy is
+                      confirmed by file id — that is the whole safety contract:
+                      you cannot free space until the off-device copy exists. */}
                   <button
-                    onClick={() => onDeleteReport(activeReport.id)}
-                    className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/20 hover:text-rose-400 text-slate-400 border border-slate-700 transition-all"
-                    title="Delete saved report"
+                    onClick={() => handleArchiveOne(activeReport.id)}
+                    disabled={archivingId === activeReport.id}
+                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/30 text-xs font-semibold transition-all disabled:opacity-60"
+                    title="Save a copy of this report to Google Drive"
+                  >
+                    {archivingId === activeReport.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CloudUpload className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {archivingId === activeReport.id
+                        ? 'Archiving…'
+                        : activeReport.driveStatus === 'archived'
+                        ? 'Re-archive to Drive'
+                        : 'Archive to Drive'}
+                    </span>
+                  </button>
+
+                  {activeReport.driveStatus === 'archived' && activeReport.driveLink && (
+                    <a
+                      href={activeReport.driveLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-xs font-semibold transition-all"
+                      title="Open the Drive copy"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Drive</span>
+                    </a>
+                  )}
+
+                  <button
+                    onClick={() => onDeleteLocalCopy(activeReport.id)}
+                    disabled={activeReport.driveStatus !== 'archived' || !activeReport.driveFileId}
+                    className="p-2 rounded-xl bg-slate-800 hover:bg-rose-600/20 hover:text-rose-400 text-slate-400 border border-slate-700 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={
+                      activeReport.driveStatus === 'archived' && activeReport.driveFileId
+                        ? 'Delete the local copy to free space — the Drive copy is kept and can be recalled'
+                        : 'Archive to Drive first — the local copy cannot be deleted until an off-device copy exists'
+                    }
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
+
+              {/* Explicit archive state. A failed upload must never look like a
+                  successful one, and the local copy is always kept on failure. */}
+              {archiveErrors[activeReport.id] && (
+                <div className="rounded-xl bg-rose-950/40 border border-rose-500/30 px-4 py-3 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-rose-300">Drive archive failed — local copy kept</div>
+                    <div className="text-[11px] text-rose-200/80 mt-0.5 break-words">
+                      {archiveErrors[activeReport.id]}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {activeReport.driveStatus === 'archived' && (
+                <div className="rounded-xl bg-sky-950/30 border border-sky-500/25 px-4 py-2.5 text-[11px] text-sky-200/90">
+                  Archived to Drive on{' '}
+                  {activeReport.driveArchivedAt ? activeReport.driveArchivedAt.substring(0, 10) : '—'}. The local
+                  copy can now be deleted to free space; recall it any time from the Drive archive panel.
+                </div>
+              )}
+              {activeReport.serverError && (
+                <div className="rounded-xl bg-amber-950/30 border border-amber-500/25 px-4 py-2.5 text-[11px] text-amber-200/90">
+                  This report was saved from the local snapshot. Server enrichment did not complete:{' '}
+                  {activeReport.serverError}
+                </div>
+              )}
+              {typeof activeReport.mentionsTotal === 'number' &&
+                typeof activeReport.mentionsInSnapshot === 'number' &&
+                activeReport.mentionsTotal > activeReport.mentionsInSnapshot && (
+                  <div className="rounded-xl bg-slate-900/60 border border-slate-800 px-4 py-2.5 text-[11px] text-slate-400">
+                    This report keeps a {activeReport.mentionsInSnapshot.toLocaleString()}-row snapshot of{' '}
+                    {activeReport.mentionsTotal.toLocaleString()} videos. The totals above are computed from the
+                    full set; the table below shows the snapshot.
+                  </div>
+                )}
 
               {/* Report Visual Studio (Data-Backed Watermarked PNG Generator) */}
               <ReportVisualStudio report={activeReport} onNotify={onNotify} />

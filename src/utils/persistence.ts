@@ -1,33 +1,55 @@
 /**
- * Durable client-side persistence for search history and reports.
+ * Durable client-side persistence for search history, reports and the pool.
  *
- * WHY THIS EXISTS
- * The app previously kept its working state in three separate localStorage keys
- * written by three independent `useEffect` hooks in App.tsx. That had two
- * failure modes that both look like "a refresh lost my data":
+ * HISTORY OF THIS MODULE (read before changing storage backend)
  *
- *   1. The write effects run on every state change, including the very first
- *      render. If a read failed (quota, corrupt JSON, a private-mode browser
- *      that throws on access) the initialiser returned `[]`, and the effect
- *      then wrote that empty array straight back over the good stored value.
- *      One bad read permanently destroyed the data.
+ * v1 — three independent `useEffect` hooks writing localStorage, with inline
+ *      initialisers that returned `[]` on any read error. The write effect then
+ *      persisted that `[]` over the good value: a corrupt payload destroyed the
+ *      data permanently. Fixed by making reads never write.
  *
- *   2. There was no search history at all. `lastQuery` lived only in React
- *      state, so a reload always came back to an empty search box.
+ * v2 — guarded + verified localStorage writes, quarantine for corrupt payloads.
+ *      Still localStorage, which has a hard per-origin ceiling of roughly 5 MB.
+ *      Measured cost is ~1,146 bytes per pooled video, so a 2,000-video pool is
+ *      ~2.3 MB and any report embedding a second copy of the pool pushes the
+ *      origin past the cap. `setItem` then throws QuotaExceededError on the
+ *      report write AND on every later pool write — the "app crashes over
+ *      ~2,000 videos and stops saving searches" failure.
  *
- * This module fixes both: reads never write, writes are guarded and verified,
- * and a corrupt payload is quarantined instead of being overwritten.
+ * v3 (this version) — the dataset lives in IndexedDB, which is bounded by disk
+ *      quota rather than a fixed 5 MB, so the ceiling is removed instead of
+ *      being moved. localStorage keeps only small, bounded, non-dataset values.
  *
- * STORAGE CHOICE
- * localStorage, not IndexedDB. The payloads are small (a report is a markdown
- * string plus its rows), the reads must be synchronous during the first render
- * so the UI does not flash empty, and the service worker never touches
- * localStorage — so the SW cache strategy cannot wipe or stale-overwrite it.
+ * RULES THAT KEEP THIS SAFE
+ *   1. A read never writes. Only explicit save* calls write.
+ *   2. Every write is gated on `hydrated` — a write attempted before the read
+ *      completed would persist an empty array over good data. That was the v1
+ *      bug and it is guarded against structurally, not by convention.
+ *   3. Migration from localStorage is copy-then-verify-then-delete, so a failed
+ *      migration leaves the old data intact.
  */
 
-const HISTORY_KEY = 'evergreen_search_history_v1';
-const REPORTS_KEY = 'evergreen_saved_reports_v2';
-const ARCHIVE_KEY = 'evergreen_archived_reports_v1';
+import { idbGet, idbSet, idbDelete, estimateBytes } from './idbStore';
+
+/** IndexedDB keys (the dataset). */
+const IDB = {
+  leads: 'leads',
+  mentions: 'mentions',
+  reports: 'reports',
+  archive: 'archive',
+  history: 'history',
+  daily: 'daily',
+} as const;
+
+/** Legacy localStorage keys, still read once for migration. */
+const LEGACY = {
+  leads: 'evergreen_live_leads_v2',
+  mentions: 'evergreen_live_mentions_v2',
+  reports: 'evergreen_saved_reports_v2',
+  archive: 'evergreen_archived_reports_v1',
+  history: 'evergreen_search_history_v1',
+} as const;
+
 const QUARANTINE_PREFIX = 'evergreen_quarantine_';
 
 /** How many past searches to keep. Oldest are dropped first. */
@@ -48,81 +70,238 @@ export interface SearchHistoryEntry {
   /** Result counts from the last run, for display. */
   channelsFound: number;
   videosFound: number;
+  /** Pool size immediately after this run — shows the dataset growing over time. */
+  poolAfter?: number;
+  /** How many results this specific run contributed to the pool. */
+  addedThisRun?: number;
 }
 
-function storageAvailable(): boolean {
+/**
+ * One row per calendar day. This is what makes search results cumulative and
+ * auditable: the daily delta is recorded separately from the running total, so
+ * a growing database can still be read day by day.
+ */
+export interface DailySearchRecord {
+  /** YYYY-MM-DD in the user's local timezone. */
+  date: string;
+  /** Videos contributed to the pool on this date. */
+  added: number;
+  /** Channels contributed on this date. */
+  channelsAdded: number;
+  /** Number of search runs on this date. */
+  runs: number;
+  /** Pool size at the end of this date. */
+  poolAfter: number;
+  /** Distinct queries run on this date. */
+  queries: string[];
+}
+
+// --- Hydration state ------------------------------------------------------
+
+let hydrated = false;
+
+/** True once the initial read from IndexedDB has completed. Writes are gated on this. */
+export function isHydrated(): boolean {
+  return hydrated;
+}
+
+/**
+ * Reads every persisted collection once at startup and migrates any legacy
+ * localStorage payloads into IndexedDB. Idempotent: calling it twice is safe.
+ *
+ * Returns the loaded state. A failed read for one collection returns empty for
+ * THAT collection only and never writes, so a partial failure cannot destroy
+ * data that is still in the store.
+ */
+export interface HydratedState {
+  leads: unknown[];
+  mentions: unknown[];
+  reports: unknown[];
+  archive: unknown[];
+  history: SearchHistoryEntry[];
+  daily: DailySearchRecord[];
+  /** Per-collection read failures, surfaced to the UI instead of hidden. */
+  errors: string[];
+}
+
+export async function hydrate(): Promise<HydratedState> {
+  const errors: string[] = [];
+
+  const read = async <T>(key: string, legacyKey: string, fallback: T): Promise<T> => {
+    try {
+      const value = await idbGet<T>(key);
+      if (value !== undefined) return value;
+    } catch (err: any) {
+      errors.push(`${key}: ${err?.message || 'IndexedDB read failed'}`);
+      return fallback;
+    }
+    // Absent from IndexedDB: try the legacy localStorage copy exactly once.
+    const migrated = migrateLegacy<T>(key, legacyKey, errors);
+    return migrated === undefined ? fallback : migrated;
+  };
+
+  const leads = await read<unknown[]>(IDB.leads, LEGACY.leads, []);
+  const mentions = await read<unknown[]>(IDB.mentions, LEGACY.mentions, []);
+  const reports = await read<unknown[]>(IDB.reports, LEGACY.reports, []);
+  const archive = await read<unknown[]>(IDB.archive, LEGACY.archive, []);
+  const history = await read<SearchHistoryEntry[]>(IDB.history, LEGACY.history, []);
+  // Daily records were never in localStorage; a legacy install back-fills from
+  // its history so the day view is not empty after migration.
+  let daily = await read<DailySearchRecord[]>(IDB.daily, '', []);
+
+  if (daily.length === 0 && history.length > 0) {
+    daily = backfillDaily(history);
+    try {
+      await idbSet(IDB.daily, daily);
+    } catch (err: any) {
+      errors.push(`daily: ${err?.message || 'could not back-fill daily records'}`);
+    }
+  }
+
+  hydrated = true;
+
+  return {
+    leads: Array.isArray(leads) ? leads : [],
+    mentions: Array.isArray(mentions) ? mentions : [],
+    reports: Array.isArray(reports) ? reports : [],
+    archive: Array.isArray(archive) ? archive : [],
+    history: Array.isArray(history) ? history.filter(isValidHistoryRow) : [],
+    daily: Array.isArray(daily) ? daily : [],
+    errors,
+  };
+}
+
+function isValidHistoryRow(r: any): boolean {
+  return r && typeof r === 'object' && typeof r.query === 'string' && typeof r.id === 'string';
+}
+
+/**
+ * Copies one legacy localStorage payload into IndexedDB.
+ *
+ * Copy, verify, and only then remove the old key. If any step fails the legacy
+ * value is left in place, so a migration problem degrades to "data still there
+ * under the old key" rather than data loss.
+ */
+function migrateLegacy<T>(idbKey: string, legacyKey: string, errors: string[]): T | undefined {
+  if (!legacyKey || typeof window === 'undefined') return undefined;
+  let raw: string | null = null;
   try {
-    const probe = '__evergreen_probe__';
-    window.localStorage.setItem(probe, '1');
-    window.localStorage.removeItem(probe);
+    raw = window.localStorage.getItem(legacyKey);
+  } catch {
+    return undefined;
+  }
+  if (raw === null) return undefined;
+
+  let parsed: T;
+  try {
+    parsed = JSON.parse(raw) as T;
+  } catch {
+    // Corrupt legacy payload: quarantine it and stop. Never overwrite with [].
+    try {
+      window.localStorage.setItem(`${QUARANTINE_PREFIX}${legacyKey}_${Date.now()}`, raw);
+    } catch {
+      /* best effort */
+    }
+    errors.push(`${legacyKey}: legacy payload was not valid JSON; quarantined`);
+    return undefined;
+  }
+
+  // Fire-and-forget the copy; the caller receives the parsed value immediately
+  // so the first render is not blocked. The delete happens after the write
+  // resolves, which is what makes this copy-then-verify rather than move.
+  void (async () => {
+    try {
+      await idbSet(idbKey, parsed);
+      const roundTrip = await idbGet(idbKey);
+      if (roundTrip !== undefined) {
+        try {
+          window.localStorage.removeItem(legacyKey);
+        } catch {
+          /* leaving the legacy key behind is harmless */
+        }
+      }
+    } catch (err: any) {
+      errors.push(`${legacyKey}: migration to IndexedDB failed (${err?.message || 'unknown'}); original left in place`);
+    }
+  })();
+
+  return parsed;
+}
+
+/** Builds a plausible daily series from history rows that predate daily tracking. */
+function backfillDaily(history: SearchHistoryEntry[]): DailySearchRecord[] {
+  const byDate = new Map<string, DailySearchRecord>();
+  for (const row of history) {
+    const date = (row.lastRunAt || '').substring(0, 10);
+    if (!date) continue;
+    const existing = byDate.get(date) || {
+      date,
+      added: 0,
+      channelsAdded: 0,
+      runs: 0,
+      poolAfter: 0,
+      queries: [],
+    };
+    existing.runs += row.runCount || 1;
+    existing.added += row.videosFound || 0;
+    existing.channelsAdded += row.channelsFound || 0;
+    existing.poolAfter = Math.max(existing.poolAfter, row.poolAfter || 0);
+    if (row.query && !existing.queries.includes(row.query)) existing.queries.push(row.query);
+    byDate.set(date, existing);
+  }
+  return Array.from(byDate.values()).sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
+// --- Dataset writes (IndexedDB) -------------------------------------------
+
+/**
+ * Persists one collection. Returns false when the write failed or when the
+ * store has not finished hydrating — in both cases the caller must NOT assume
+ * the data is safe, and the UI surfaces it.
+ */
+export async function saveCollection(key: keyof typeof IDB, value: unknown): Promise<boolean> {
+  if (!hydrated) return false;
+  try {
+    await idbSet(IDB[key], value);
     return true;
   } catch {
     return false;
   }
 }
 
-/**
- * Reads and parses a key. On a parse failure the raw value is copied to a
- * quarantine key before returning the fallback, so a corrupt payload is
- * preserved for inspection rather than silently destroyed by the next write.
- */
-function readJson<T>(key: string, fallback: T): T {
-  if (!storageAvailable()) return fallback;
-  let raw: string | null = null;
-  try {
-    raw = window.localStorage.getItem(key);
-  } catch {
-    return fallback;
-  }
-  if (raw === null) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed as T;
-  } catch {
-    try {
-      window.localStorage.setItem(`${QUARANTINE_PREFIX}${key}_${Date.now()}`, raw);
-    } catch {
-      /* quarantine is best-effort; never block the app on it */
-    }
-    return fallback;
-  }
+export const saveLeads = (rows: unknown[]) => saveCollection('leads', rows);
+export const saveMentions = (rows: unknown[]) => saveCollection('mentions', rows);
+export const saveReports = <T>(rows: T[]) => saveCollection('reports', rows);
+export const saveArchivedReports = <T>(rows: T[]) => saveCollection('archive', rows);
+export const saveDailyRecords = (rows: DailySearchRecord[]) => saveCollection('daily', rows);
+
+export function saveSearchHistoryRows(rows: SearchHistoryEntry[]): Promise<boolean> {
+  return saveCollection('history', rows.slice(0, MAX_HISTORY_ENTRIES));
 }
 
-/**
- * Writes a value and verifies it round-trips. Returns false when the write did
- * not stick (quota exceeded, storage disabled) so the caller can surface it
- * instead of pretending the data is safe.
- */
-function writeJson(key: string, value: unknown): boolean {
-  if (!storageAvailable()) return false;
-  try {
-    const serialised = JSON.stringify(value);
-    window.localStorage.setItem(key, serialised);
-    // Verify: a quota error can be swallowed by some browsers on setItem.
-    return window.localStorage.getItem(key) === serialised;
-  } catch {
-    return false;
-  }
+/** Approximate serialised size of the dataset, for the storage readout in Settings. */
+export function datasetSize(leads: unknown[], mentions: unknown[]): { bytes: number; perVideo: number } {
+  const bytes = estimateBytes(leads) + estimateBytes(mentions);
+  return {
+    bytes,
+    perVideo: mentions.length > 0 ? Math.round(estimateBytes(mentions) / mentions.length) : 0,
+  };
+}
+
+/** Approximate serialised size of one report. */
+export function reportSize(report: unknown): number {
+  return estimateBytes(report);
 }
 
 // --- Search history -------------------------------------------------------
 
-export function loadSearchHistory(): SearchHistoryEntry[] {
-  const rows = readJson<SearchHistoryEntry[]>(HISTORY_KEY, []);
-  if (!Array.isArray(rows)) return [];
-  return rows.filter(
-    (r) => r && typeof r.query === 'string' && typeof r.id === 'string'
-  );
-}
-
-export function saveSearchHistory(rows: SearchHistoryEntry[]): boolean {
-  return writeJson(HISTORY_KEY, rows.slice(0, MAX_HISTORY_ENTRIES));
-}
-
 /**
- * Records a completed search. Re-running the same configuration bumps its
- * timestamp and count instead of appending a duplicate row, so the history
- * stays a list of distinct searches rather than a log of every click.
+ * Records a completed search.
+ *
+ * Re-running the same configuration bumps its timestamp and run count instead
+ * of appending a duplicate row, so history stays a list of distinct searches
+ * rather than a log of every click. `poolAfter` records the size of the
+ * cumulative dataset at that moment, which is what makes growth visible.
  */
 export function recordSearch(
   rows: SearchHistoryEntry[],
@@ -148,6 +327,8 @@ export function recordSearch(
               runCount: r.runCount + 1,
               channelsFound: entry.channelsFound,
               videosFound: entry.videosFound,
+              poolAfter: entry.poolAfter ?? r.poolAfter,
+              addedThisRun: entry.addedThisRun ?? r.addedThisRun,
             }
           : r
       )
@@ -161,54 +342,86 @@ export function recordSearch(
         ...rows,
       ];
 
-  // Most recent first, capped.
-  return next
-    .sort((a, b) => (a.lastRunAt < b.lastRunAt ? 1 : -1))
-    .slice(0, MAX_HISTORY_ENTRIES);
+  return next.sort((a, b) => (a.lastRunAt < b.lastRunAt ? 1 : -1)).slice(0, MAX_HISTORY_ENTRIES);
 }
-
-export function clearSearchHistory(): boolean {
-  return writeJson(HISTORY_KEY, []);
-}
-
-// --- Reports --------------------------------------------------------------
 
 /**
- * Reports are never hard-deleted. `delete` moves a report into the archive;
- * the archive is append-only from the UI's point of view and has no removal
- * path. Both lists are persisted separately so an archive write can never
- * clobber the live list.
+ * Folds one search run into the per-day ledger.
+ *
+ * This is the cumulative contract: today's contribution is appended as its own
+ * row and the pool total carries forward, so no day's work overwrites the last.
  */
-export function loadReports<T>(): T[] {
-  const rows = readJson<T[]>(REPORTS_KEY, []);
-  return Array.isArray(rows) ? rows : [];
+export function recordDailyContribution(
+  rows: DailySearchRecord[],
+  params: { added: number; channelsAdded: number; poolAfter: number; query: string; at?: Date }
+): DailySearchRecord[] {
+  const at = params.at || new Date();
+  // Local date, not UTC: a search at 23:30 in Lagos belongs to that day.
+  const date = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(
+    at.getDate()
+  ).padStart(2, '0')}`;
+
+  const existing = rows.find((r) => r.date === date);
+  const updated: DailySearchRecord = existing
+    ? {
+        ...existing,
+        added: existing.added + params.added,
+        channelsAdded: existing.channelsAdded + params.channelsAdded,
+        runs: existing.runs + 1,
+        poolAfter: params.poolAfter,
+        queries:
+          params.query && !existing.queries.includes(params.query)
+            ? [...existing.queries, params.query]
+            : existing.queries,
+      }
+    : {
+        date,
+        added: params.added,
+        channelsAdded: params.channelsAdded,
+        runs: 1,
+        poolAfter: params.poolAfter,
+        queries: params.query ? [params.query] : [],
+      };
+
+  return [updated, ...rows.filter((r) => r.date !== date)].sort((a, b) => (a.date < b.date ? 1 : -1));
 }
 
-export function saveReports<T>(rows: T[]): boolean {
-  return writeJson(REPORTS_KEY, rows);
+/** Total videos recorded across every daily row. Used to sanity-check the pool. */
+export function totalRecordedVideos(rows: DailySearchRecord[]): number {
+  return rows.reduce((sum, r) => sum + (r.added || 0), 0);
 }
 
-export function loadArchivedReports<T>(): T[] {
-  const rows = readJson<T[]>(ARCHIVE_KEY, []);
-  return Array.isArray(rows) ? rows : [];
+// --- One-off maintenance --------------------------------------------------
+
+/** Removes every legacy localStorage dataset key. Only called from an explicit UI action. */
+export async function purgeLegacyKeys(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  for (const key of Object.values(LEGACY)) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
-export function saveArchivedReports<T>(rows: T[]): boolean {
-  return writeJson(ARCHIVE_KEY, rows);
+/** Drops the whole dataset from IndexedDB. Used by the explicit "clear dataset" action. */
+export async function clearDataset(): Promise<void> {
+  for (const key of Object.keys(IDB) as Array<keyof typeof IDB>) {
+    try {
+      await idbDelete(IDB[key]);
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 /** Storage keys, exported so the Drive backup can name what it is sending. */
 export const STORAGE_KEYS = {
-  history: HISTORY_KEY,
-  reports: REPORTS_KEY,
-  archive: ARCHIVE_KEY,
+  leads: IDB.leads,
+  mentions: IDB.mentions,
+  reports: IDB.reports,
+  archive: IDB.archive,
+  history: IDB.history,
+  daily: IDB.daily,
 } as const;
-
-/**
- * Guarded write for callers that manage their own key (leads, mentions).
- * Never throws: a quota error inside a React effect would otherwise take the
- * whole render down, and the user would lose the screen as well as the write.
- */
-export function writeJsonSafe(key: string, value: unknown): boolean {
-  return writeJson(key, value);
-}
