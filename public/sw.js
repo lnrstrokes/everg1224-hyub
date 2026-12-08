@@ -13,7 +13,7 @@
  * Bump CACHE_VERSION on every release; the activate handler deletes older caches.
  */
 
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v3';
 const SHELL_CACHE = `evergreen-shell-${CACHE_VERSION}`;
 const ASSET_CACHE = `evergreen-assets-${CACHE_VERSION}`;
 

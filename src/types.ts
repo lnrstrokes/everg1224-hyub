@@ -205,6 +205,11 @@ export interface SavedReport {
    * card, executive summary and body all render from it — never recomputed.
    */
   canonical?: import('./report/canonical').CanonicalReport;
+  /**
+   * Set when the report is moved to the archive. Reports are never hard-deleted:
+   * "delete" archives, and the archive has no removal path in the app.
+   */
+  archivedAt?: string;
 }
 
 export interface ApiQueueItem {

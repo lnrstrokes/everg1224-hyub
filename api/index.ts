@@ -15,6 +15,7 @@ import {
 } from '../lib/settings.js';
 import { KeyManager, httpError } from '../lib/key-manager.js';
 import { getSpreadsheetMeta, parseServiceAccount } from '../lib/google-sheets.js';
+import { uploadJsonToDrive } from '../lib/google-drive.js';
 import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from '../lib/ai-chat.js';
 import { buildCanonicalFacts, runFactCheck } from '../lib/factcheck.js';
 import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
@@ -3331,6 +3332,59 @@ app.post('/api/outreach/bulk-approve', requireAdminAuth, async (req, res) => {
   }
 
   res.json({ success: true, approved, failed });
+});
+
+// Backs up the archived reports to the user's own Google Drive.
+//
+// The archive lives in the browser's localStorage, which is durable across a
+// reload but not across a cleared cache or a new device. This route is the
+// off-device copy. It uploads a single JSON file per backup, named with a UTC
+// timestamp so successive backups never overwrite each other.
+//
+// Requires the same service account the Sheets integration uses, plus the
+// drive.file scope. If the account has not been granted that scope the Google
+// token exchange fails with a clear message rather than a silent no-op.
+app.post('/api/reports/backup-drive', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  const reports = Array.isArray(req.body?.reports) ? req.body.reports : null;
+  if (!reports) {
+    return res.status(400).json({ success: false, error: 'reports must be an array.' });
+  }
+  if (reports.length === 0) {
+    return res.status(400).json({ success: false, error: 'There are no archived reports to back up.' });
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const filename = `evergreen-archived-reports-${stamp}.json`;
+
+  try {
+    const result = await uploadJsonToDrive(
+      sa,
+      filename,
+      {
+        exportedAt: new Date().toISOString(),
+        reportCount: reports.length,
+        reports,
+      },
+      typeof req.body?.folderId === 'string' && req.body.folderId.trim()
+        ? req.body.folderId.trim()
+        : undefined
+    );
+    res.json({ success: true, ...result, reportCount: reports.length });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Could not back up the archive to Google Drive.',
+    });
+  }
 });
 
 // Removes one lead from the approved queue (does not send or unsend anything).
