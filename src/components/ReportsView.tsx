@@ -16,6 +16,7 @@ import {
   Copy,
   Layers,
   Info,
+  HardDriveDownload,
 } from 'lucide-react';
 import { Lead, Mention, SavedReport, DateWindow } from '../types';
 import { apiFetchJson } from '../utils/apiFetch';
@@ -47,6 +48,9 @@ interface ReportsViewProps {
   } | void>;
   onExportOpportunityCsv?: (rows: ChannelOpportunityRow[], label: string) => void;
   onDeleteReport: (id: string) => void;
+  /** Reports moved to the archive. Retained forever; never removed. */
+  archivedReports?: SavedReport[];
+  onRestoreReport?: (id: string) => void;
   onExportReportCsv: (report: SavedReport) => void;
   onExportSessionCsv: () => void;
   onCopyShareReport: (report: SavedReport) => void;
@@ -173,6 +177,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onCreateDualComparisonReports,
   onExportOpportunityCsv,
   onDeleteReport,
+  archivedReports = [],
+  onRestoreReport,
   onExportReportCsv,
   onExportSessionCsv,
   onCopyShareReport,
@@ -185,6 +191,35 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [genDateWindow, setGenDateWindow] = useState<DateWindow>('all');
   const [generating, setGenerating] = useState(false);
   const [creatingDual, setCreatingDual] = useState(false);
+  // Google Drive backup of the archive. Kept separate from report generation so
+  // a Drive failure never blocks the report UI.
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupLink, setBackupLink] = useState<string | null>(null);
+
+  const handleBackupToDrive = async () => {
+    if (backingUp || archivedReports.length === 0) return;
+    setBackingUp(true);
+    setBackupLink(null);
+    try {
+      const { res, data } = await apiFetchJson('/api/reports/backup-drive', {
+        method: 'POST',
+        body: JSON.stringify({ reports: archivedReports }),
+      });
+      if (res.ok && data?.success) {
+        setBackupLink(data.webViewLink || null);
+        onNotify(
+          `Backed up ${data.reportCount} archived report${data.reportCount === 1 ? '' : 's'} to Google Drive.`,
+          'good'
+        );
+      } else {
+        onNotify(data?.error || 'Could not back up the archive to Google Drive.', 'bad');
+      }
+    } catch (err: any) {
+      onNotify(err?.message || 'Network error while backing up to Google Drive.', 'bad');
+    } finally {
+      setBackingUp(false);
+    }
+  };
 
   // Dual Report Comparison State
   const defaultAdReport = savedReports.find((r) => r.reportType === 'competitor_spend') || savedReports[0];
@@ -557,6 +592,65 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 );
               })}
             </div>
+          )}
+
+          {/* Archive — reports are never destroyed, only moved here. */}
+          {archivedReports.length > 0 && (
+            <details className="mt-3 rounded-xl bg-slate-950/50 border border-slate-800">
+              <summary className="cursor-pointer select-none px-3.5 py-2.5 text-[11px] font-bold text-slate-300 hover:text-white">
+                Archived reports ({archivedReports.length}) — retained, never deleted
+              </summary>
+              <div className="px-3.5 pb-3 space-y-1.5 max-h-64 overflow-y-auto">
+                <div className="flex items-center gap-2 pb-1.5">
+                  <button
+                    type="button"
+                    onClick={handleBackupToDrive}
+                    disabled={backingUp}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold disabled:opacity-60"
+                  >
+                    {backingUp ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <HardDriveDownload className="w-3 h-3" />
+                    )}
+                    {backingUp ? 'Backing up…' : 'Back up to Google Drive'}
+                  </button>
+                  {backupLink && (
+                    <a
+                      href={backupLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-300 hover:text-blue-200 underline"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      Open in Drive
+                    </a>
+                  )}
+                </div>
+                {archivedReports.map((rep) => (
+                  <div
+                    key={rep.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-200 truncate">{rep.title}</div>
+                      <div className="text-[10px] text-slate-500">
+                        Archived {rep.archivedAt ? rep.archivedAt.substring(0, 10) : '—'}
+                      </div>
+                    </div>
+                    {onRestoreReport && (
+                      <button
+                        type="button"
+                        onClick={() => onRestoreReport(rep.id)}
+                        className="shrink-0 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-200 border border-slate-700"
+                      >
+                        Restore
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
         </div>
 

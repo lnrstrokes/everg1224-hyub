@@ -39,6 +39,17 @@ import {
 } from './utils/apiFetch';
 import { ChannelOpportunityRow, normalizeSignalType, isCommercialSignal, reclassifyExcludedToUnsponsored, normalizeMentionEvidence } from './utils/intelligence';
 import { formatApiTimestampUtc } from './utils/visualGenerator';
+import {
+  loadSearchHistory,
+  saveSearchHistory,
+  recordSearch,
+  loadReports,
+  saveReports,
+  loadArchivedReports,
+  saveArchivedReports,
+  writeJsonSafe,
+  type SearchHistoryEntry,
+} from './utils/persistence';
 
 function downloadCsvFile(filename: string, headers: string[], rows: (string | number)[][]) {
   const csvRows = [
@@ -75,15 +86,17 @@ export default function App() {
       return [];
     }
   });
-  const [savedReports, setSavedReports] = useState<SavedReport[]>(() => {
-    try {
-      const saved = localStorage.getItem('evergreen_saved_reports_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  // Reports are read through the persistence module, which never writes on a
+  // failed read (the old inline initialiser returned [] and the write effect
+  // then overwrote the good stored value with it).
+  const [savedReports, setSavedReports] = useState<SavedReport[]>(() => loadReports<SavedReport>());
+  // Archived reports are retained forever; nothing in the UI removes them.
+  const [archivedReports, setArchivedReports] = useState<SavedReport[]>(() =>
+    loadArchivedReports<SavedReport>()
+  );
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
+  // Search history survives a reload; it used to live only in React state.
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => loadSearchHistory());
 
   const [strategies, setStrategies] = useState<StrategyPack[]>(defaultStrategyPacks);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
@@ -165,16 +178,26 @@ export default function App() {
   };
 
   useEffect(() => {
-    localStorage.setItem('evergreen_live_leads_v2', JSON.stringify(leads));
+    // Guarded write: a quota failure must not throw inside an effect and take
+    // the render down, and a failed read must not be persisted as empty.
+    writeJsonSafe('evergreen_live_leads_v2', leads);
   }, [leads]);
 
   useEffect(() => {
-    localStorage.setItem('evergreen_live_mentions_v2', JSON.stringify(mentions));
+    writeJsonSafe('evergreen_live_mentions_v2', mentions);
   }, [mentions]);
 
   useEffect(() => {
-    localStorage.setItem('evergreen_saved_reports_v1', JSON.stringify(savedReports));
+    saveReports(savedReports);
   }, [savedReports]);
+
+  useEffect(() => {
+    saveArchivedReports(archivedReports);
+  }, [archivedReports]);
+
+  useEffect(() => {
+    saveSearchHistory(searchHistory);
+  }, [searchHistory]);
 
   const refreshIntegrationStatus = async () => {
     try {
@@ -427,6 +450,19 @@ export default function App() {
       });
       setNextPageToken(data.nextPageToken || '');
       setFunnelStage(2);
+      // Persist this search so it survives a reload. Re-running the same
+      // configuration bumps its timestamp instead of adding a duplicate row.
+      setSearchHistory((prev) =>
+        recordSearch(prev, {
+          query: params.query,
+          order: params.order,
+          regionCode: params.regionCode,
+          dateWindow: params.dateWindow || 'all',
+          maxResults: params.maxResults,
+          channelsFound: incomingLeads.length,
+          videosFound: incomingMentions.length,
+        })
+      );
       setQuotas((q) => ({
         mentions_tracked: totalPoolMentions,
         market_snaps: q.market_snaps + 1,
@@ -873,6 +909,11 @@ export default function App() {
           totalLeadsCount={leads.length}
           nextPageToken={nextPageToken}
           onClearDataset={handleClearDataset}
+          searchHistory={searchHistory}
+          onClearHistory={() => {
+            setSearchHistory([]);
+            showToast('Search history cleared.', 'info');
+          }}
         />
 
         {currentTab === 'dashboard' && (
@@ -950,9 +991,26 @@ export default function App() {
             onCreateDualComparisonReports={handleCreateDualComparisonReports}
             onExportOpportunityCsv={handleExportOpportunityCsv}
             onDeleteReport={(id) => {
+              // Archive, never destroy. The report moves to the archive list,
+              // which has no removal path anywhere in the app.
+              const target = savedReports.find((r) => r.id === id);
+              if (target) {
+                setArchivedReports((prev) => [
+                  { ...target, archivedAt: new Date().toISOString() } as SavedReport,
+                  ...prev,
+                ]);
+              }
               setSavedReports((prev) => prev.filter((r) => r.id !== id));
               if (activeReportId === id) setActiveReportId(null);
-              showToast('Deleted saved report.', 'info');
+              showToast('Report archived \u2014 it is retained and can be restored.', 'info');
+            }}
+            archivedReports={archivedReports}
+            onRestoreReport={(id) => {
+              const target = archivedReports.find((r) => r.id === id);
+              if (!target) return;
+              setSavedReports((prev) => [target, ...prev]);
+              setArchivedReports((prev) => prev.filter((r) => r.id !== id));
+              showToast('Report restored from archive.');
             }}
             onExportReportCsv={(rep) => {
               if (rep.mentions.length > 0) {
