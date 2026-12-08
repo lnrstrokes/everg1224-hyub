@@ -49,11 +49,14 @@ import {
   saveArchivedReports,
   saveSearchHistoryRows,
   saveDailyRecords,
+  saveSavedSearches,
+  saveSearchSnapshot,
   isHydrated,
   clearDataset,
   datasetSize,
   type SearchHistoryEntry,
   type DailySearchRecord,
+  type SavedSearch,
 } from './utils/persistence';
 
 /**
@@ -142,6 +145,10 @@ export default function App() {
   const [archivedReports, setArchivedReports] = useState<SavedReport[]>([]);
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>([]);
+  // Saved searches: a snapshot of a completed search, kept locally so it can be
+  // re-queried from the library without a fresh scan or a paid API call.
+  const [savedSearches, setSavedSearches] = useState<SavedSearch[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   // Per-day ledger of what each day contributed to the growing dataset.
   const [dailyRecords, setDailyRecords] = useState<DailySearchRecord[]>([]);
   // False until the first IndexedDB read finishes. Every write effect is gated
@@ -230,34 +237,72 @@ export default function App() {
 
   // Hydrate once. Runs before any write effect can fire with real data, and
   // flips `hydrated` last so the write effects below skip the empty first pass.
+  //
+  // Extracted into `applyHydratedState` so the in-app Refresh button can re-read
+  // the same stores without a full page reload or a fresh scan.
+  const applyHydratedState = (state: Awaited<ReturnType<typeof hydrate>>) => {
+    setLeads(state.leads as Lead[]);
+    setMentions(state.mentions as Mention[]);
+    setSavedReports(state.reports as SavedReport[]);
+    setArchivedReports(state.archive as SavedReport[]);
+    setSearchHistory(state.history);
+    setDailyRecords(state.daily);
+    setSavedSearches(state.savedSearches);
+    setHydrated(true);
+    if (state.errors.length > 0) {
+      // Surface a real storage problem instead of silently starting empty.
+      setToasts((prev) => [
+        ...prev,
+        {
+          id: `hydrate_${Date.now()}`,
+          message: `Storage read problem: ${state.errors[0]}. Your data was left untouched.`,
+          type: 'bad',
+        },
+      ]);
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
       const state = await hydrate();
       if (cancelled) return;
-      setLeads(state.leads as Lead[]);
-      setMentions(state.mentions as Mention[]);
-      setSavedReports(state.reports as SavedReport[]);
-      setArchivedReports(state.archive as SavedReport[]);
-      setSearchHistory(state.history);
-      setDailyRecords(state.daily);
-      setHydrated(true);
-      if (state.errors.length > 0) {
-        // Surface a real storage problem instead of silently starting empty.
-        setToasts((prev) => [
-          ...prev,
-          {
-            id: `hydrate_${Date.now()}`,
-            message: `Storage read problem: ${state.errors[0]}. Your data was left untouched.`,
-            type: 'bad',
-          },
-        ]);
-      }
+      applyHydratedState(state);
     })();
     return () => {
       cancelled = true;
     };
   }, []);
+
+  /**
+   * Re-reads the persisted state and the active report from storage.
+   *
+   * This is the "refresh" the user asked for: it rehydrates what is already
+   * saved instead of running a fresh scan, so it costs no API quota. It never
+   * writes, so a failed read cannot damage the stored data.
+   */
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const state = await hydrate();
+      applyHydratedState(state);
+      // Re-point the active report at the freshly read copy so the viewer shows
+      // current data rather than a stale in-memory object.
+      if (activeReportId) {
+        const stillThere = (state.reports as SavedReport[]).some((r) => r.id === activeReportId);
+        if (!stillThere) setActiveReportId(null);
+      }
+      showToast(
+        `Refreshed from storage — ${state.leads.length} channels, ${state.mentions.length} videos, ${state.reports.length} report(s).`,
+        'info'
+      );
+    } catch (err: any) {
+      showToast(`Refresh failed: ${err?.message || 'storage read error'}. Nothing was changed.`, 'bad');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // Writes are gated on `hydrated`. Without the gate the empty initial state is
   // written on the first render and destroys the stored dataset — the exact
@@ -291,6 +336,11 @@ export default function App() {
     if (!hydrated || !isHydrated()) return;
     void saveDailyRecords(dailyRecords);
   }, [dailyRecords, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || !isHydrated()) return;
+    void saveSavedSearches(savedSearches);
+  }, [savedSearches, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -623,6 +673,41 @@ export default function App() {
     showToast('Reset accumulated video & channel pool.', 'info');
   };
 
+  /**
+   * Saves the current search as a local snapshot.
+   *
+   * This is the "free up memory without losing the result" action: the snapshot
+   * lives in IndexedDB and can be re-queried from the library with no fresh scan
+   * and no API call. Saving the same configuration twice on the same day replaces
+   * the earlier entry rather than adding a duplicate.
+   */
+  const handleSaveCurrentSearch = () => {
+    if (!lastSearchConfig) {
+      showToast('Run a search first — there is nothing to save yet.', 'bad');
+      return;
+    }
+    if (leads.length === 0 && mentions.length === 0) {
+      showToast('The current search has no results to save.', 'bad');
+      return;
+    }
+    setSavedSearches((prev) =>
+      saveSearchSnapshot(prev, {
+        query: lastSearchConfig.query,
+        order: lastSearchConfig.order,
+        regionCode: lastSearchConfig.regionCode,
+        dateWindow: lastSearchConfig.dateWindow,
+        maxResults: lastSearchConfig.maxResults,
+        channelsFound: leads.length,
+        videosFound: mentions.length,
+        leads,
+        mentions,
+      })
+    );
+    showToast(
+      `Saved "${lastSearchConfig.query}" — ${leads.length} channels, ${mentions.length} videos. Query it from the library with no API call.`
+    );
+  };
+
   const handleExportLeadsCsv = (targetLeads: Lead[], label = 'results') => {
     const headers = [
       'Channel Name',
@@ -637,6 +722,7 @@ export default function App() {
       'Fit Score',
       'Evergreen Score',
       'Last 3 Uploads — Consistency',
+      'Last 3 Uploads — Scan Coverage',
       'Last 3 Uploads — Videos Above Threshold',
       'Last 3 Uploads — Threshold Views',
       'Last 3 Uploads — Top Video Share %',
@@ -663,7 +749,8 @@ export default function App() {
         l.topVideoUrl || '',
         l.score,
         l.evergreenScore || 0,
-        lt ? lt.consistency : 'not_scanned',
+        lt ? lt.consistency : 'unscanned',
+        lt ? 'scanned' : 'not scanned (per-run cap)',
         lt ? lt.videosAboveThreshold : 'n/a',
         lt?.thresholdViews ?? 'n/a',
         lt?.topVideoSharePct ?? 'n/a',
@@ -1050,6 +1137,8 @@ export default function App() {
         onInstallClick={handleInstallClick}
         canInstall={Boolean(deferredPrompt)}
         onLockApp={handleLockApp}
+        onRefresh={handleRefresh}
+        refreshing={refreshing}
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6">
@@ -1070,6 +1159,12 @@ export default function App() {
           onClearHistory={() => {
             setSearchHistory([]);
             showToast('Search history cleared.', 'info');
+          }}
+          onSaveSearch={handleSaveCurrentSearch}
+          savedSearches={savedSearches}
+          onDeleteSavedSearch={(id) => {
+            setSavedSearches((prev) => prev.filter((s) => s.id !== id));
+            showToast('Saved search removed from the library.', 'info');
           }}
         />
 

@@ -1967,7 +1967,13 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
         Array.from(leadsMap.keys()),
         uploadsPlaylistByChannel,
         activeKeyList,
-        25
+        // Raised from 25. Each channel costs 2 quota units, so 100 channels is
+        // 200 units of the 10,000/day budget — affordable, and it lifts scan
+        // coverage from ~2% of a 1,500-channel sample to a usable slice. The
+        // cap still exists because an unbounded pass would exhaust the daily
+        // quota on one search; the report now discloses the remainder instead
+        // of presenting it as a quality verdict.
+        100
       );
 
       for (const [chanId, lead] of leadsMap.entries()) {
