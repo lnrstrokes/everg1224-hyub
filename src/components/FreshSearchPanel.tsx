@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { DateWindow } from '../types';
 import { preloadedKeywordPacks } from '../data/mockData';
+import type { SearchHistoryEntry, SavedSearch } from '../utils/persistence';
+import { querySavedSearches } from '../utils/persistence';
 
 interface FreshSearchPanelProps {
   onRunSearch: (params: {
@@ -34,6 +36,14 @@ interface FreshSearchPanelProps {
   totalLeadsCount: number;
   nextPageToken: string;
   onClearDataset: () => void;
+  /** Persisted search history, newest first. Survives a reload. */
+  searchHistory?: SearchHistoryEntry[];
+  onClearHistory?: () => void;
+  /** Saves the current search as a local snapshot. */
+  onSaveSearch?: () => void;
+  /** Local library of saved searches. Queryable with no API call. */
+  savedSearches?: SavedSearch[];
+  onDeleteSavedSearch?: (id: string) => void;
 }
 
 export const FreshSearchPanel: React.FC<FreshSearchPanelProps> = ({
@@ -48,6 +58,11 @@ export const FreshSearchPanel: React.FC<FreshSearchPanelProps> = ({
   totalLeadsCount,
   nextPageToken,
   onClearDataset,
+  searchHistory = [],
+  onClearHistory,
+  onSaveSearch,
+  savedSearches = [],
+  onDeleteSavedSearch,
 }) => {
   const [query, setQuery] = useState(lastQuery || 'best AI tools 2026');
   const [regionCode, setRegionCode] = useState('');
@@ -55,6 +70,10 @@ export const FreshSearchPanel: React.FC<FreshSearchPanelProps> = ({
   const [maxResults, setMaxResults] = useState(50);
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [appendMode, setAppendMode] = useState(true);
+  // Local library filter. Pure string matching over the stored snapshots —
+  // no network call, no API key, no quota.
+  const [libraryTerm, setLibraryTerm] = useState('');
+  const libraryResults = querySavedSearches(savedSearches, libraryTerm);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -276,6 +295,129 @@ export const FreshSearchPanel: React.FC<FreshSearchPanelProps> = ({
           </div>
         </div>
       </form>
+
+      {/* Save the current search locally, then free the pool without losing it. */}
+      {onSaveSearch && (
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={onSaveSearch}
+            disabled={isSearching || (totalVideosCount === 0 && totalLeadsCount === 0)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition-all disabled:opacity-50"
+            title="Save this search locally so you can clear the pool without losing the result"
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Save search</span>
+          </button>
+          <span className="text-[10px] text-slate-500">
+            Saves a local snapshot — query it later with no new scan and no API cost.
+          </span>
+        </div>
+      )}
+
+      {/* Local library of saved searches. Filtering is pure string matching over
+          the stored snapshots: no network call, no API key, no quota. */}
+      {savedSearches.length > 0 && (
+        <div className="pt-2 border-t border-slate-800/80">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              Saved library ({savedSearches.length})
+            </span>
+            <span className="text-[10px] text-slate-500">local · no API calls</span>
+          </div>
+          <input
+            type="text"
+            value={libraryTerm}
+            onChange={(e) => setLibraryTerm(e.target.value)}
+            placeholder="Filter saved searches and their results…"
+            className="w-full mb-2 bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-1.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+          />
+          <div className="space-y-1.5 max-h-56 overflow-y-auto">
+            {libraryResults.length === 0 && (
+              <div className="text-[11px] text-slate-500 px-1 py-2">
+                No saved search matches “{libraryTerm}”.
+              </div>
+            )}
+            {libraryResults.map((s) => (
+              <div
+                key={s.id}
+                className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/60 border border-slate-800 px-2.5 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-200 truncate">{s.query}</div>
+                  <div className="text-[10px] text-slate-500">
+                    {s.savedOn} · {s.matchedLeads} channel(s) · {s.matchedMentions} video(s)
+                    {libraryTerm ? ' matched' : ''}
+                  </div>
+                </div>
+                {onDeleteSavedSearch && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSavedSearch(s.id)}
+                    className="shrink-0 p-1 rounded-md text-slate-500 hover:text-rose-300 hover:bg-slate-800 transition-colors"
+                    title="Remove this saved search from the library"
+                    aria-label={`Remove saved search ${s.query}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Search history — persisted, so it survives a reload. */}
+      {searchHistory.length > 0 && (
+        <div className="pt-2 border-t border-slate-800/80">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+              Recent searches ({searchHistory.length})
+            </span>
+            {onClearHistory && (
+              <button
+                type="button"
+                onClick={onClearHistory}
+                className="text-[10px] font-semibold text-slate-500 hover:text-rose-300 transition-colors"
+              >
+                Clear history
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {searchHistory.slice(0, 8).map((h) => (
+              <button
+                key={h.id}
+                type="button"
+                disabled={isSearching}
+                onClick={() => {
+                  setQuery(h.query);
+                  setRegionCode(h.regionCode);
+                  setOrder(h.order);
+                  setMaxResults(h.maxResults);
+                  setDateWindow(h.dateWindow as DateWindow);
+                  onRunSearch({
+                    query: h.query,
+                    regionCode: h.regionCode,
+                    order: h.order,
+                    maxResults: h.maxResults,
+                    dateWindow: h.dateWindow as DateWindow,
+                    appendMode,
+                  });
+                }}
+                title={`${h.query} · ${h.order} · ${h.regionCode || 'worldwide'} · ${h.dateWindow} · run ${h.runCount}×`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/70 hover:bg-slate-800 text-[11px] text-slate-300 border border-slate-800 transition-all disabled:opacity-50"
+              >
+                <Search className="w-3 h-3 text-slate-500" />
+                <span className="max-w-[180px] truncate">{h.query}</span>
+                {h.runCount > 1 && (
+                  <span className="text-[9px] text-slate-500">×{h.runCount}</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Source & Factual Verification Notice */}
       {(lastSource || lastWarning) && (

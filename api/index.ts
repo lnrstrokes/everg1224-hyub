@@ -6,6 +6,7 @@ import {
   clearAdminCredential,
   isMaskedValue,
   loadAdminCredential,
+  loadSettings,
   maskedSettings,
   parseKeyLines,
   resolveSettings,
@@ -15,6 +16,7 @@ import {
 } from '../lib/settings.js';
 import { KeyManager, httpError } from '../lib/key-manager.js';
 import { getSpreadsheetMeta, parseServiceAccount } from '../lib/google-sheets.js';
+import { uploadJsonToDrive, uploadReportFile, listArchiveFiles, downloadArchiveFile, DriveError } from '../lib/google-drive.js';
 import { SCHEMA_PREVIEW, runChat, type ChatMessage, type ChatModel } from '../lib/ai-chat.js';
 import { buildCanonicalFacts, runFactCheck } from '../lib/factcheck.js';
 import { TABS, executeTool, type ToolContext } from '../lib/ai-tools.js';
@@ -34,6 +36,29 @@ import {
   isKnownNoProgramBrand,
   brandKey,
 } from '../src/report/brand-registry.js';
+import {
+  buildAuthUrl,
+  createPkcePair,
+  exchangeCodeForTokens,
+  fetchUserEmail,
+  grantedCapabilities,
+  refreshAccessToken,
+  revokeToken,
+  signState,
+  verifyState,
+  type GoogleCapability,
+} from '../lib/google-oauth.js';
+import {
+  appendSheetRows,
+  createSpreadsheet,
+  ensureTab,
+  readSheetValues,
+  scanLogHeader,
+  sendGmailMessage,
+  toScanLogRow,
+  type ScanLogRowInput,
+} from '../lib/google-workspace.js';
+import { buildScanNotification, sendSlack } from '../lib/slack.js';
 
 try {
   dotenv.config();
@@ -1966,7 +1991,13 @@ app.post('/api/youtube/search', requireAdminAuth, async (req, res) => {
         Array.from(leadsMap.keys()),
         uploadsPlaylistByChannel,
         activeKeyList,
-        25
+        // Raised from 25. Each channel costs 2 quota units, so 100 channels is
+        // 200 units of the 10,000/day budget — affordable, and it lifts scan
+        // coverage from ~2% of a 1,500-channel sample to a usable slice. The
+        // cap still exists because an unbounded pass would exhaust the daily
+        // quota on one search; the report now discloses the remainder instead
+        // of presenting it as a quality verdict.
+        100
       );
 
       for (const [chanId, lead] of leadsMap.entries()) {
@@ -2452,9 +2483,17 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
     // Affiliate evidence built only from a rejected brand candidate (a common-word
     // artifact or a brand with no affiliate program) is not a placement either —
     // unless the video also carries a real promo code.
+    //
+    // It must NOT become 'unsponsored'. A video with a detected affiliate link is
+    // not clean, untapped inventory: demoting it to clean inflated the clean count
+    // and the untapped-channel count in the very report meant to prove them. It
+    // becomes 'unverified_commercial' — commercial evidence exists, but no
+    // documented program backs it — and the canonical builder discloses it in §3.
     const brandEvidenceRejected = !checked.brand && !sanitizeServerPromoCode(m.code);
-    if (isSelfPromo || (signal === 'affiliate' && brandEvidenceRejected)) {
+    if (isSelfPromo) {
       signal = 'unsponsored';
+    } else if (signal === 'affiliate' && brandEvidenceRejected) {
+      signal = 'unverified_commercial';
     }
 
     const isCommercial = Boolean(
@@ -2932,6 +2971,24 @@ app.post('/api/settings', requireAdminAuth, async (req, res) => {
   if (typeof body.slackWebhook === 'string' && !isMaskedValue(body.slackWebhook)) {
     patch.slackWebhook = body.slackWebhook.trim();
   }
+  if (typeof body.slackBotToken === 'string' && !isMaskedValue(body.slackBotToken)) {
+    patch.slackBotToken = body.slackBotToken.trim();
+  }
+  if (typeof body.slackChannel === 'string') patch.slackChannel = body.slackChannel.trim();
+  // OAuth client credentials. The client ID is public; the secret is masked on
+  // the way back, so a masked value means "unchanged".
+  if (typeof body.googleOAuthClientId === 'string') {
+    patch.googleOAuthClientId = body.googleOAuthClientId.trim();
+  }
+  if (
+    typeof body.googleOAuthClientSecret === 'string' &&
+    !isMaskedValue(body.googleOAuthClientSecret)
+  ) {
+    patch.googleOAuthClientSecret = body.googleOAuthClientSecret.trim();
+  }
+  if (typeof body.scanLogSheetId === 'string' && !isMaskedValue(body.scanLogSheetId)) {
+    patch.scanLogSheetId = body.scanLogSheetId.trim();
+  }
 
   const saved = await saveSettings(patch as any);
   if (!saved.ok) {
@@ -3023,6 +3080,279 @@ app.post('/api/settings/test', requireAdminAuth, async (req, res) => {
   }
 
   res.json({ success: true, results });
+});
+
+/* ========================================================================== */
+/* Integrations: Google (Gmail + Sheets) and Slack                            */
+/* ========================================================================== */
+
+/**
+ * Mints a short-lived Google access token from the stored refresh token.
+ *
+ * The refresh token is the only long-lived credential, and it is never sent to
+ * the browser. Every integration route calls this, so there is exactly one place
+ * that knows how to turn consent into an access token.
+ */
+async function googleAccessToken(): Promise<
+  { ok: true; accessToken: string } | { ok: false; error: string }
+> {
+  const r = await resolveSettings();
+  if (!r.googleOAuthRefreshToken) {
+    return { ok: false, error: 'Google is not connected. Connect an account in Settings → Integrations.' };
+  }
+  if (!r.googleOAuthClientId || !r.googleOAuthClientSecret) {
+    return { ok: false, error: 'Google OAuth client ID/secret are not configured.' };
+  }
+  const out = await refreshAccessToken({
+    refreshToken: r.googleOAuthRefreshToken,
+    clientId: r.googleOAuthClientId,
+    clientSecret: r.googleOAuthClientSecret,
+  });
+  if (!out.ok) return { ok: false, error: out.error };
+  return { ok: true, accessToken: out.accessToken };
+}
+
+/** The redirect URI Google must call back. Derived from the request, not hardcoded. */
+function oauthRedirectUri(req: Request): string {
+  const configured = (process.env.GOOGLE_OAUTH_REDIRECT_URI || '').trim();
+  if (configured) return configured;
+  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+  return `${proto}://${host}/api/integrations/google/callback`;
+}
+
+/**
+ * Starts the Google consent flow.
+ *
+ * PKCE + a signed, expiring state nonce. The verifier is stored server-side in
+ * the settings store (encrypted) keyed by the nonce, so the callback can prove
+ * the code it receives belongs to the request this server issued.
+ */
+app.get('/api/integrations/google/start', requireAdminAuth, async (req, res) => {
+  const r = await resolveSettings();
+  if (!r.googleOAuthClientId || !r.googleOAuthClientSecret) {
+    return res.status(400).json({
+      success: false,
+      error:
+        'Set the Google OAuth client ID and secret first (Settings → Integrations, or GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET).',
+    });
+  }
+
+  const caps: GoogleCapability[] = ['gmail', 'sheets'];
+  const { verifier, challenge } = createPkcePair();
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const state = signState(
+    { nonce, issuedAt: Date.now(), capabilities: caps, returnTo: '/?tab=settings' },
+    ADMIN_SESSION_SECRET
+  );
+
+  // Persist the verifier against the nonce. It is a secret for the duration of
+  // the flow, so it goes through the same encrypted store as everything else.
+  const saved = await saveSettings({ googleOAuthPkce: `${nonce}:${verifier}` } as any);
+  if (!saved.ok) return res.status(500).json({ success: false, error: saved.error });
+
+  const url = buildAuthUrl({
+    clientId: r.googleOAuthClientId,
+    redirectUri: oauthRedirectUri(req),
+    state,
+    codeChallenge: challenge,
+    capabilities: caps,
+    loginHint: r.googleOAuthAccount || undefined,
+  });
+  res.json({ success: true, url });
+});
+
+/**
+ * Google's callback. Deliberately NOT behind requireAdminAuth: Google redirects
+ * the browser here without our bearer token. The signed state nonce is the
+ * authentication — it can only have been minted by an authenticated /start call.
+ */
+app.get('/api/integrations/google/callback', async (req, res) => {
+  const code = String(req.query.code || '');
+  const stateToken = String(req.query.state || '');
+  const oauthError = String(req.query.error || '');
+
+  const fail = (msg: string) =>
+    res
+      .status(400)
+      .type('html')
+      .send(
+        `<!doctype html><meta charset="utf-8"><title>Google connection failed</title><body style="font-family:system-ui;background:#020617;color:#e2e8f0;padding:2rem"><h1>Google connection failed</h1><p>${msg.replace(
+          /[<>&]/g,
+          ''
+        )}</p><p><a style="color:#34d399" href="/?tab=settings">Back to Settings</a></p></body>`
+      );
+
+  if (oauthError) return fail(`Google returned: ${oauthError}`);
+  if (!code) return fail('No authorization code was returned.');
+
+  const verified = verifyState(stateToken, ADMIN_SESSION_SECRET);
+  if (!verified.ok) return fail(verified.error);
+
+  const r = await resolveSettings();
+  const stored = await loadSettings();
+  const pkce = String((stored as any).googleOAuthPkce || '');
+  const [nonce, verifier] = pkce.split(':');
+  if (!verifier || nonce !== verified.state.nonce) {
+    return fail('The PKCE verifier for this flow is missing or does not match. Restart the connection.');
+  }
+
+  const exchanged = await exchangeCodeForTokens({
+    code,
+    clientId: r.googleOAuthClientId,
+    clientSecret: r.googleOAuthClientSecret,
+    redirectUri: oauthRedirectUri(req),
+    codeVerifier: verifier,
+  });
+  if (!exchanged.ok) return fail(exchanged.error);
+
+  const tokens = exchanged.tokens;
+  if (!tokens.refresh_token) {
+    return fail(
+      'Google did not return a refresh token. Remove the app from your Google account permissions and connect again.'
+    );
+  }
+
+  const email = await fetchUserEmail(tokens.access_token);
+  const caps = grantedCapabilities(tokens.scope);
+
+  const saved = await saveSettings({
+    googleOAuthRefreshToken: tokens.refresh_token,
+    googleOAuthAccount: email || '',
+    googleOAuthScopes: tokens.scope || '',
+    googleOAuthPkce: '',
+  } as any);
+  if (!saved.ok) return fail(saved.error);
+
+  res
+    .type('html')
+    .send(
+      `<!doctype html><meta charset="utf-8"><title>Google connected</title><body style="font-family:system-ui;background:#020617;color:#e2e8f0;padding:2rem"><h1>Google connected</h1><p>Signed in as <strong>${(
+        email || 'unknown account'
+      ).replace(/[<>&]/g, '')}</strong>.</p><p>Capabilities granted: ${caps.join(', ') || 'none'}.</p><p><a style="color:#34d399" href="/?tab=settings">Back to Settings</a></p></body>`
+    );
+});
+
+/** Disconnects Google: revokes the grant at Google, then clears it locally. */
+app.post('/api/integrations/google/disconnect', requireAdminAuth, async (_req, res) => {
+  const r = await resolveSettings();
+  if (r.googleOAuthRefreshToken) {
+    await revokeToken(r.googleOAuthRefreshToken);
+  }
+  const saved = await saveSettings({
+    googleOAuthRefreshToken: '',
+    googleOAuthAccount: '',
+    googleOAuthScopes: '',
+    googleOAuthPkce: '',
+  } as any);
+  if (!saved.ok) return res.status(500).json({ success: false, error: saved.error });
+  res.json({ success: true });
+});
+
+/**
+ * Logs scanned rows into the user's Google Sheet.
+ *
+ * The rows are built by `toScanLogRow`, which writes a missing value as an empty
+ * cell — never 0. The header is written once, from the same column definition,
+ * so header and rows cannot drift.
+ */
+app.post('/api/integrations/sheets/log', requireAdminAuth, async (req, res) => {
+  const rows: ScanLogRowInput[] = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!rows.length) return res.status(400).json({ success: false, error: 'No rows to log.' });
+
+  const tok = await googleAccessToken();
+  if (!tok.ok) return res.status(400).json({ success: false, error: tok.error });
+
+  const r = await resolveSettings();
+  let sheetId = r.scanLogSheetId;
+  const tab = 'Scan_Log';
+
+  // No sheet chosen yet: create one, so the first scan has somewhere to land.
+  if (!sheetId) {
+    const created = await createSpreadsheet(tok.accessToken, 'Evergreen Intel — Scan Log', tab);
+    if (!created.ok) return res.status(400).json({ success: false, error: created.error });
+    sheetId = created.spreadsheetId;
+    const saved = await saveSettings({ scanLogSheetId: sheetId } as any);
+    if (!saved.ok) return res.status(500).json({ success: false, error: saved.error });
+  }
+
+  const tabOk = await ensureTab(tok.accessToken, sheetId, tab);
+  if (!tabOk.ok) return res.status(400).json({ success: false, error: tabOk.error });
+
+  // Write the header only when the sheet is empty, so a re-run never duplicates it.
+  const existing = await readSheetValues(tok.accessToken, sheetId, `${tab}!A1:A1`);
+  if (existing.ok && existing.values.length === 0) {
+    const header = await appendSheetRows(tok.accessToken, sheetId, tab, [scanLogHeader()]);
+    if (!header.ok) return res.status(400).json({ success: false, error: header.error });
+  }
+
+  const appended = await appendSheetRows(
+    tok.accessToken,
+    sheetId,
+    tab,
+    rows.map((row) => toScanLogRow(row))
+  );
+  if (!appended.ok) return res.status(400).json({ success: false, error: appended.error });
+
+  res.json({
+    success: true,
+    spreadsheetId: sheetId,
+    url: `https://docs.google.com/spreadsheets/d/${sheetId}`,
+    updated: appended.updated,
+  });
+});
+
+/** Sends one outreach email from the connected Gmail account. */
+app.post('/api/integrations/gmail/send', requireAdminAuth, async (req, res) => {
+  const to = String(req.body?.to || '').trim();
+  const subject = String(req.body?.subject || '').trim();
+  const body = String(req.body?.body || '');
+  if (!to || !subject) {
+    return res.status(400).json({ success: false, error: 'Both "to" and "subject" are required.' });
+  }
+
+  const tok = await googleAccessToken();
+  if (!tok.ok) return res.status(400).json({ success: false, error: tok.error });
+
+  const r = await resolveSettings();
+  const sent = await sendGmailMessage(tok.accessToken, {
+    to,
+    subject,
+    body,
+    replyTo: r.googleOAuthAccount || undefined,
+  });
+  if (!sent.ok) return res.status(400).json({ success: false, error: sent.error });
+
+  res.json({ success: true, id: sent.id, threadId: sent.threadId, from: r.googleOAuthAccount });
+});
+
+/** Posts a message to Slack using whichever transport is configured. */
+app.post('/api/integrations/slack/notify', requireAdminAuth, async (req, res) => {
+  const r = await resolveSettings();
+  const text = String(req.body?.text || '').trim();
+
+  // A scan notification is built from the caller's canonical figures — this
+  // route formats, it never recomputes a number.
+  const message = req.body?.scan
+    ? buildScanNotification({
+        query: String(req.body.scan.query || ''),
+        videos: Number(req.body.scan.videos) || 0,
+        channels: Number(req.body.scan.channels) || 0,
+        views: Number(req.body.scan.views) || 0,
+        cleanVideos: Number(req.body.scan.cleanVideos) || 0,
+        commercialVideos: Number(req.body.scan.commercialVideos) || 0,
+        reportUrl: req.body.scan.reportUrl ? String(req.body.scan.reportUrl) : undefined,
+      })
+    : { text: text || 'Evergreen Intel Engine test message.', channel: r.slackChannel || undefined };
+
+  if (!message.channel && r.slackChannel) message.channel = r.slackChannel;
+
+  const out = await sendSlack(
+    { webhookUrl: r.slackWebhook, botToken: r.slackBotToken },
+    message
+  );
+  if (!out.ok) return res.status(400).json({ success: false, error: out.error });
+  res.json({ success: true, via: out.via });
 });
 
 /* ========================================================================== */
@@ -3331,6 +3661,179 @@ app.post('/api/outreach/bulk-approve', requireAdminAuth, async (req, res) => {
   }
 
   res.json({ success: true, approved, failed });
+});
+
+// Backs up the archived reports to the user's own Google Drive.
+//
+// The archive lives in the browser's localStorage, which is durable across a
+// reload but not across a cleared cache or a new device. This route is the
+// off-device copy. It uploads a single JSON file per backup, named with a UTC
+// timestamp so successive backups never overwrite each other.
+//
+// Requires the same service account the Sheets integration uses, plus the
+// drive.file scope. If the account has not been granted that scope the Google
+// token exchange fails with a clear message rather than a silent no-op.
+app.post('/api/reports/backup-drive', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  const reports = Array.isArray(req.body?.reports) ? req.body.reports : null;
+  if (!reports) {
+    return res.status(400).json({ success: false, error: 'reports must be an array.' });
+  }
+  if (reports.length === 0) {
+    return res.status(400).json({ success: false, error: 'There are no archived reports to back up.' });
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const filename = `evergreen-archived-reports-${stamp}.json`;
+
+  try {
+    const result = await uploadJsonToDrive(
+      sa,
+      filename,
+      {
+        exportedAt: new Date().toISOString(),
+        reportCount: reports.length,
+        reports,
+      },
+      typeof req.body?.folderId === 'string' && req.body.folderId.trim()
+        ? req.body.folderId.trim()
+        : undefined
+    );
+    res.json({ success: true, ...result, reportCount: reports.length });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Could not back up the archive to Google Drive.',
+    });
+  }
+});
+
+// --- Google Drive report archive: archive / list / recall --------------------
+//
+// These three routes back the "archive to Drive, delete locally, recall later"
+// flow. Each archived report is its own Drive file, so one recall, one delete
+// and one failure all affect a single report rather than the whole archive.
+//
+// IMPORTANT CAVEAT, stated in the response so the UI can relay it: the file is
+// created by the SERVICE ACCOUNT, so it lands in the service account's Drive
+// (or a folder explicitly shared with it), not in the admin's personal Drive
+// unless GOOGLE_DRIVE_ARCHIVE_FOLDER_ID points at a folder shared to that
+// account. The UI says so next to the button rather than implying otherwise.
+
+/** Maps a DriveError to a stable HTTP status + machine-readable code. */
+function sendDriveError(res: Response, err: any) {
+  if (err instanceof DriveError) {
+    return res.status(err.status).json({ success: false, code: err.code, error: err.message });
+  }
+  return res.status(500).json({
+    success: false,
+    code: 'upload_failed',
+    error: err?.message || 'Could not complete the Google Drive operation.',
+  });
+}
+
+// Archives ONE report to Drive as its own file. Returns the file id, which the
+// client stores on the report so a later recall can address it directly.
+app.post('/api/reports/archive-drive', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      code: 'not_configured',
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  const report = req.body?.report;
+  const reportId = String(req.body?.reportId || report?.id || '').trim();
+  if (!report || typeof report !== 'object') {
+    return res.status(400).json({ success: false, code: 'upload_failed', error: 'report is required.' });
+  }
+  if (!reportId) {
+    return res.status(400).json({ success: false, code: 'upload_failed', error: 'reportId is required.' });
+  }
+
+  try {
+    const result = await uploadReportFile(sa, {
+      reportId,
+      title: String(report.title || reportId),
+      payload: report,
+      folderId:
+        (typeof req.body?.folderId === 'string' && req.body.folderId.trim()) ||
+        (process.env.GOOGLE_DRIVE_ARCHIVE_FOLDER_ID || '').trim() ||
+        undefined,
+    });
+    res.json({
+      success: true,
+      ...result,
+      reportId,
+      // Surfaced so the UI can be honest about where the file actually lives.
+      storageNote:
+        'Saved by the configured Google service account. If you do not see it in your own Drive, share a folder with that service account and set it as the archive folder.',
+    });
+  } catch (err: any) {
+    sendDriveError(res, err);
+  }
+});
+
+// Lists the archived report files this app created.
+app.get('/api/reports/drive-archive', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      code: 'not_configured',
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  try {
+    const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken : undefined;
+    const pageSize = Number(req.query.pageSize) || 50;
+    const result = await listArchiveFiles(sa, {
+      pageToken,
+      pageSize,
+      folderId: (process.env.GOOGLE_DRIVE_ARCHIVE_FOLDER_ID || '').trim() || undefined,
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    sendDriveError(res, err);
+  }
+});
+
+// Recalls one archived report by Drive file id.
+app.get('/api/reports/drive-archive/:fileId', requireAdminAuth, async (req, res) => {
+  const resolved = await resolveSettings();
+  const sa = parseServiceAccount(resolved.googleServiceAccountJson);
+  if (!sa) {
+    return res.status(400).json({
+      success: false,
+      code: 'not_configured',
+      error: 'Google service account is not configured yet. Add it in Settings first.',
+    });
+  }
+
+  const fileId = String(req.params.fileId || '').trim();
+  if (!fileId) {
+    return res.status(400).json({ success: false, code: 'not_found', error: 'fileId is required.' });
+  }
+
+  try {
+    const result = await downloadArchiveFile(sa, fileId);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    sendDriveError(res, err);
+  }
 });
 
 // Removes one lead from the approved queue (does not send or unsend anything).

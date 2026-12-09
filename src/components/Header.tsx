@@ -13,7 +13,8 @@ import {
   Settings,
   Download,
   Lock,
-  CheckCircle2
+  CheckCircle2,
+  RefreshCw
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -23,6 +24,9 @@ interface HeaderProps {
   onInstallClick: () => void;
   canInstall: boolean;
   onLockApp?: () => void;
+  /** Re-reads saved state from storage. No API call, no quota cost. */
+  onRefresh?: () => void;
+  refreshing?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -31,7 +35,9 @@ export const Header: React.FC<HeaderProps> = ({
   isOnline,
   onInstallClick,
   canInstall,
-  onLockApp
+  onLockApp,
+  onRefresh,
+  refreshing = false
 }) => {
   const navItems: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
@@ -77,6 +83,20 @@ export const Header: React.FC<HeaderProps> = ({
               />
               <span className="hidden md:inline">{isOnline ? 'Live Engine' : 'Offline Mode'}</span>
             </div>
+
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={refreshing}
+                title="Re-read saved searches and reports from storage (no new scan, no API cost)"
+                aria-label="Refresh saved data from storage"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/80 text-xs font-semibold transition-all disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-emerald-400 ${refreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+              </button>
+            )}
 
             {onLockApp && (
               <button
