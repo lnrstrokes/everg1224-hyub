@@ -39,8 +39,5 @@
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
     "vercel": "^68.6.0"
-  },
-  "engines": {
-    "node": "20.x"
   }
 }
