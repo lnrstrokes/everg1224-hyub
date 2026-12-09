@@ -1,8 +1,8 @@
-import { Lead, Mention, CpmSettings } from '../types';
-import { reclassifyExcludedToUnsponsored } from './exclusionList';
+import { Lead, Mention, CpmSettings } from '../types.js';
+import { reclassifyExcludedToUnsponsored } from './exclusionList.js';
 import { isKnownNoProgramBrand } from '../report/brand-registry.js';
 
-export { reclassifyExcludedToUnsponsored } from './exclusionList';
+export { reclassifyExcludedToUnsponsored } from './exclusionList.js';
 export { isKnownNoProgramBrand } from '../report/brand-registry.js';
 
 export interface AgencyNetwork {

@@ -28,7 +28,7 @@
  */
 
 import crypto from 'crypto';
-import type { ServiceAccount } from './google-sheets';
+import type { ServiceAccount } from './google-sheets.js';
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DEFAULT_TOKEN_URI = 'https://oauth2.googleapis.com/token';
