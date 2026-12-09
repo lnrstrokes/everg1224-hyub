@@ -41,8 +41,18 @@ interface MaskedSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
+  slackBotToken: string;
+  slackChannel: string;
+  googleOAuthClientId: string;
+  googleOAuthClientSecret: string;
+  googleOAuthRefreshToken: string;
+  googleOAuthAccount: string;
+  googleOAuthScopes: string;
+  scanLogSheetId: string;
   updatedAt: string | null;
   has: Record<string, boolean>;
+  googleConnected: boolean;
+  slackConnected: boolean;
   counts: { geminiKeys: number; groqKeys: number };
   sources: Record<string, 'env' | 'settings' | 'not-set'>;
   storage: 'vercel-kv' | 'local-file' | 'unavailable';
@@ -69,6 +79,11 @@ const EMPTY_FORM = {
   googleSheetId: '',
   adminEmail: '',
   slackWebhook: '',
+  slackBotToken: '',
+  slackChannel: '',
+  googleOAuthClientId: '',
+  googleOAuthClientSecret: '',
+  scanLogSheetId: '',
 };
 
 type FormState = typeof EMPTY_FORM;
@@ -127,6 +142,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           googleSheetId: s.googleSheetId || '',
           adminEmail: s.adminEmail || '',
           slackWebhook: s.slackWebhook || '',
+          slackBotToken: s.slackBotToken || '',
+          slackChannel: s.slackChannel || '',
+          googleOAuthClientId: s.googleOAuthClientId || '',
+          googleOAuthClientSecret: s.googleOAuthClientSecret || '',
+          scanLogSheetId: s.scanLogSheetId || '',
         });
       } else {
         onNotify(data?.error || 'Could not load settings.', 'bad');
@@ -164,6 +184,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         googleServiceAccountJson: data.settings.googleServiceAccountJson || '',
         googleSheetId: data.settings.googleSheetId || '',
         slackWebhook: data.settings.slackWebhook || '',
+        slackBotToken: data.settings.slackBotToken || '',
+        slackChannel: data.settings.slackChannel || '',
+        googleOAuthClientId: data.settings.googleOAuthClientId || '',
+        googleOAuthClientSecret: data.settings.googleOAuthClientSecret || '',
+        scanLogSheetId: data.settings.scanLogSheetId || '',
       }));
       onNotify('Settings saved securely on the server.', 'good');
       await onRefreshStatus();
@@ -192,6 +217,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onNotify('Could not run the connection test.', 'bad');
     } finally {
       setTesting(null);
+    }
+  };
+
+  // --- Integrations: Google (Gmail + Sheets) and Slack ----------------------
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [disconnectingGoogle, setDisconnectingGoogle] = useState(false);
+  const [slackTesting, setSlackTesting] = useState(false);
+
+  const handleConnectGoogle = async () => {
+    setConnectingGoogle(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/integrations/google/start');
+      if (!res.ok || !data?.success || !data.url) {
+        onNotify(data?.error || 'Could not start the Google connection.', 'bad');
+        return;
+      }
+      // Full-page navigation: Google's consent screen cannot be framed.
+      window.location.href = data.url;
+    } catch {
+      onNotify('Could not reach the server to start the Google connection.', 'bad');
+    } finally {
+      setConnectingGoogle(false);
+    }
+  };
+
+  const handleDisconnectGoogle = async () => {
+    setDisconnectingGoogle(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/integrations/google/disconnect', {
+        method: 'POST',
+      });
+      if (!res.ok || !data?.success) {
+        onNotify(data?.error || 'Could not disconnect Google.', 'bad');
+        return;
+      }
+      onNotify('Google disconnected and the grant revoked.', 'good');
+      await loadSettings();
+    } catch {
+      onNotify('Could not reach the server to disconnect Google.', 'bad');
+    } finally {
+      setDisconnectingGoogle(false);
+    }
+  };
+
+  const handleTestSlack = async () => {
+    setSlackTesting(true);
+    try {
+      const { res, data } = await apiFetchJson('/api/integrations/slack/notify', {
+        method: 'POST',
+        body: JSON.stringify({ text: 'Evergreen Intel Engine — Slack connection test.' }),
+      });
+      if (!res.ok || !data?.success) {
+        onNotify(data?.error || 'Slack test failed.', 'bad');
+        return;
+      }
+      onNotify(`Slack test delivered via ${data.via}.`, 'good');
+    } catch {
+      onNotify('Could not reach the server to test Slack.', 'bad');
+    } finally {
+      setSlackTesting(false);
     }
   };
 
@@ -511,21 +596,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/60"
             />
           </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-              Slack Webhook <span className="text-slate-500 font-normal">(optional)</span>
-            </label>
-            <input
-              type={showSecrets ? 'text' : 'password'}
-              value={form.slackWebhook}
-              onChange={(e) => setForm((f) => ({ ...f, slackWebhook: e.target.value }))}
-              placeholder="https://hooks.slack.com/services/..."
-              autoComplete="off"
-              spellCheck={false}
-              className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
-            />
-          </div>
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2">
@@ -567,6 +637,181 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         )}
       </form>
+
+      {/* Integrations: Google (Gmail + Sheets) and Slack */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-5">
+        <div>
+          <h3 className="text-sm sm:text-base font-bold text-white">Integrations</h3>
+          <p className="text-xs text-slate-400 mt-1">
+            Connect your own accounts. Credentials are stored encrypted on the server and are never
+            returned to the browser.
+          </p>
+        </div>
+
+        {/* Google */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/40 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-200">Google — Gmail &amp; Sheets</span>
+              {masked?.googleConnected ? (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                  <CheckCircle className="w-3 h-3" /> Connected
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-slate-700/40 border border-slate-600/40 text-slate-300">
+                  <AlertCircle className="w-3 h-3" /> Not connected
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleConnectGoogle}
+                disabled={connectingGoogle}
+                className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors"
+              >
+                {connectingGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+                {masked?.googleConnected ? 'Reconnect Google' : 'Connect Google'}
+              </button>
+              {masked?.googleConnected && (
+                <button
+                  type="button"
+                  onClick={handleDisconnectGoogle}
+                  disabled={disconnectingGoogle}
+                  className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors"
+                >
+                  {disconnectingGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                  Disconnect
+                </button>
+              )}
+            </div>
+          </div>
+
+          {masked?.googleConnected && (
+            <p className="text-[11px] text-slate-400">
+              Signed in as <span className="text-slate-200">{masked.googleOAuthAccount || 'unknown account'}</span>
+              {masked.googleOAuthScopes ? ` · scopes: ${masked.googleOAuthScopes}` : ''}
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">OAuth Client ID</label>
+              <input
+                type="text"
+                value={form.googleOAuthClientId}
+                onChange={(e) => setForm((f) => ({ ...f, googleOAuthClientId: e.target.value }))}
+                placeholder="…apps.googleusercontent.com"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">OAuth Client Secret</label>
+              <input
+                type={showSecrets ? 'text' : 'password'}
+                value={form.googleOAuthClientSecret}
+                onChange={(e) => setForm((f) => ({ ...f, googleOAuthClientSecret: e.target.value }))}
+                placeholder="GOCSPX-…"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Scan Log Sheet ID <span className="text-slate-500 font-normal">(optional — created on first log if empty)</span>
+              </label>
+              <input
+                type="text"
+                value={form.scanLogSheetId}
+                onChange={(e) => setForm((f) => ({ ...f, scanLogSheetId: e.target.value }))}
+                placeholder="1AbC…"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Add this exact redirect URI to your Google OAuth client:{' '}
+            <code className="text-slate-300">{typeof window !== 'undefined' ? `${window.location.origin}/api/integrations/google/callback` : '/api/integrations/google/callback'}</code>
+          </p>
+        </div>
+
+        {/* Slack */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/40 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-200">Slack</span>
+              {masked?.slackConnected ? (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                  <CheckCircle className="w-3 h-3" /> Configured
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-slate-700/40 border border-slate-600/40 text-slate-300">
+                  <AlertCircle className="w-3 h-3" /> Not configured
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleTestSlack}
+              disabled={slackTesting}
+              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-semibold transition-colors"
+            >
+              {slackTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+              Send test message
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Incoming Webhook URL <span className="text-slate-500 font-normal">(simplest)</span>
+              </label>
+              <input
+                type={showSecrets ? 'text' : 'password'}
+                value={form.slackWebhook}
+                onChange={(e) => setForm((f) => ({ ...f, slackWebhook: e.target.value }))}
+                placeholder="https://hooks.slack.com/services/..."
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Bot Token <span className="text-slate-500 font-normal">(optional)</span>
+              </label>
+              <input
+                type={showSecrets ? 'text' : 'password'}
+                value={form.slackBotToken}
+                onChange={(e) => setForm((f) => ({ ...f, slackBotToken: e.target.value }))}
+                placeholder="xoxb-…"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Channel <span className="text-slate-500 font-normal">(required with a bot token)</span>
+              </label>
+              <input
+                type="text"
+                value={form.slackChannel}
+                onChange={(e) => setForm((f) => ({ ...f, slackChannel: e.target.value }))}
+                placeholder="#intel-alerts"
+                autoComplete="off"
+                spellCheck={false}
+                className="w-full bg-slate-950/70 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/60"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* CPM Benchmarks */}
       <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6 space-y-4">

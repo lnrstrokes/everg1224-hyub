@@ -96,6 +96,9 @@ export interface CanonicalConsistencyRow {
 export interface CanonicalAppendixRow {
   channelName: string;
   videoId: string;
+  videoTitle: string;
+  /** The mutually-exclusive signal this row was classified as. */
+  signal: SignalKey;
   views: number | null;
   published: string;
   ageDays: number | null;
@@ -198,7 +201,8 @@ export interface CanonicalReport {
     topChannel: string | null;
     topChannelPct: number;
     topCleanChannel: string | null;
-    topCleanChannelPct: number;
+    /** null when no clean video returned a view count — never a fabricated 0%. */
+    topCleanChannelPct: number | null;
     /** Printed inline next to the figure, so the reader can check the arithmetic. */
     formula: string;
     cleanFormula: string;
@@ -221,6 +225,20 @@ export interface CanonicalReport {
     verified: CanonicalBrandRow[];
     unverified: CanonicalBrandRow[];
   };
+  /**
+   * Brands whose affiliate signal was DEMOTED to clean because the registry
+   * records no documented program. They are not commercial signals, but they
+   * must stay visible: a reader who sees "0 affiliate signals" is entitled to
+   * know a link WAS found and why it was rejected. Erasing them silently is
+   * the same class of failure as a silent zero.
+   */
+  demotedBrands: {
+    brand: string;
+    channelName: string;
+    videoId: string;
+    views: number | null;
+    reason: string;
+  }[];
   velocityCorrections: string[];
   filterLog: { item: string; reason: string }[];
   /** Channels present in the sample but not analysed, disclosed rather than hidden. */
@@ -477,6 +495,13 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
   // entirely by that disagreement. Now the classifier reads the registry, so
   // §2 and §3 cannot disagree: they are the same decision.
   const registryDemotions: string[] = [];
+  const demotedBrands: {
+    brand: string;
+    channelName: string;
+    videoId: string;
+    views: number | null;
+    reason: string;
+  }[] = [];
   const sponsoredUnattributed: { channelName: string; videoId: string; views: number | null }[] = [];
   // A demoted affiliate link is NOT an affiliate signal, but its brand must
   // still be disclosed in §3 as "unverified". Dropping the brand entirely hid
@@ -513,8 +538,28 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
       return m;
     }
 
+    // A row the upstream sanitizer already demoted to unverified_commercial:
+    // commercial evidence was found, but no documented program backs it. Record
+    // it so §3 discloses it instead of the reader seeing a silent zero.
+    if (m.signal === 'unverified_commercial') {
+      const b = String(m.brand || '').trim();
+      const named = b && !b.startsWith('None') && !PLACEHOLDER_BRANDS.has(b);
+      demotedBrands.push({
+        brand: named ? b : 'Unattributed',
+        channelName: m.channelName,
+        videoId: m.videoId,
+        views: m.viewCount,
+        reason: named
+          ? isKnownNoProgramBrand(b)
+            ? 'registry records no documented affiliate program'
+            : 'brand not in registry — no documented affiliate program'
+          : 'affiliate evidence rejected — no attributable brand with a documented program',
+      });
+      return m;
+    }
+
     // An affiliate signal whose brand has no documented program is not a
-    // commercial signal at all. Demote it to clean and log the demotion.
+    // commercial signal at all. Demote it and log the demotion.
     if (m.signal === 'affiliate') {
       if (!brand || brand.startsWith('None')) {
         registryDemotions.push(
@@ -607,7 +652,12 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
   }
   const topClean = Array.from(cleanChannelTotals.values()).sort((a, b) => b.views - a.views)[0] || null;
   const cleanViewsTotal = sum(cleanRows.map((m) => Number(m.viewCount || 0)));
-  const topCleanChannelPct = topClean && cleanViewsTotal > 0 ? Math.round((topClean.views / cleanViewsTotal) * 100) : 0;
+  // A clean-video concentration of "0 ÷ 0 = 0%" is a silent zero: it reads as
+  // "no clean channel dominates" when the truth is "no clean video had a view
+  // count at all". With no measurable clean views there is no percentage, so we
+  // report n/a and say why.
+  const topCleanChannelPct =
+    topClean && cleanViewsTotal > 0 ? Math.round((topClean.views / cleanViewsTotal) * 100) : null;
 
   const concentration = {
     topChannel: topChannel?.name || null,
@@ -617,9 +667,10 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     formula: topChannel
       ? `${topChannel.name} = ${topChannel.views.toLocaleString()} ÷ ${totalViews.toLocaleString()} total snapshot views = ${topChannelPct}%`
       : 'n/a',
-    cleanFormula: topClean
-      ? `${topClean.name} = ${topClean.views.toLocaleString()} ÷ ${cleanViewsTotal.toLocaleString()} clean-video views = ${topCleanChannelPct}%`
-      : 'n/a',
+    cleanFormula:
+      topClean && cleanViewsTotal > 0
+        ? `${topClean.name} = ${topClean.views.toLocaleString()} ÷ ${cleanViewsTotal.toLocaleString()} clean-video views = ${topCleanChannelPct}%`
+        : 'n/a — no clean video in this sample returned a view count, so no clean-video share can be computed',
   };
 
   // --- Consistency table ---------------------------------------------------
@@ -710,6 +761,8 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     return {
       channelName: m.channelName,
       videoId: m.videoId,
+      videoTitle: m.videoTitle || '',
+      signal: m.signal,
       views: m.viewCount,
       published: m.publishedAt || 'n/a',
       ageDays: age,
@@ -772,6 +825,9 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     cur.views += Number(m.viewCount || 0);
     const d = Number((m as any).dailyViews || 0);
     if (d > 0) cur.daily.push(d);
+    // A hidden subscriber count arrives as 0 from the API. Storing that 0 would
+    // print "0 subscribers" — a claim the API never made. Only a positive value
+    // is a measurement; anything else stays null and renders as n/a.
     const subs = Number((m as any).subscribers || 0);
     if (subs > 0) cur.subs = subs;
     ledgerMap.set(k, cur);
@@ -788,7 +844,12 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     .sort((a, b) => b.views - a.views);
 
   // --- §4 spotlight: fresh vs evergreen, so the age label is actually used --
-  const spotlightRows = classified
+  // §4 is the CLEAN VIDEO spotlight. It must draw from cleanRows only — the
+  // previous version drew from every classified video, so a sponsored placement
+  // and a rejected affiliate link were both listed as "Fresh inventory". That is
+  // the single most damaging error a brand could catch: being shown a paid
+  // placement as untapped clean inventory.
+  const spotlightRows = cleanRows
     .map((m) => ({
       channelName: m.channelName,
       videoTitle: m.videoTitle || '(untitled)',
@@ -999,6 +1060,7 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
       insufficient: consistencyRows.filter((r) => r.consistency === 'insufficient_data').length,
     },
     brands,
+    demotedBrands,
     velocityCorrections,
     filterLog,
     dataGaps,
@@ -1188,6 +1250,42 @@ export function assertCanonicalConsistency(c: CanonicalReport): void {
     );
   }
 
+  // --- A demoted brand must be disclosed, never silently erased. Every demoted
+  // row must carry a brand and a reason, and no demoted brand may also appear in
+  // the verified table.
+  for (const d of c.demotedBrands) {
+    if (!d.brand || !d.reason) {
+      failures.push(`Demoted brand row is missing a brand or reason: ${JSON.stringify(d)}.`);
+    }
+  }
+  const verifiedKeys = new Set(c.brands.verified.map((b) => brandKey(b.brand)));
+  for (const d of c.demotedBrands) {
+    if (verifiedKeys.has(brandKey(d.brand))) {
+      failures.push(
+        `Brand "${d.brand}" is demoted to clean but also appears in the verified table — §2 and §3 disagree.`
+      );
+    }
+  }
+
+  // --- §4 must never show a non-clean video as clean inventory.
+  // Derived from the appendix + the clean bucket, so it holds even when the
+  // builder's local `cleanRows` is out of scope here.
+  const cleanVideoIds = new Set(
+    c.appendix.filter((r) => r.signal === 'unsponsored').map((r) => r.videoId)
+  );
+  const cleanTitles = new Set(
+    c.appendix
+      .filter((r) => r.signal === 'unsponsored')
+      .map((r) => `${r.channelName}|${r.videoTitle || '(untitled)'}`)
+  );
+  for (const r of [...c.spotlight.fresh, ...c.spotlight.evergreen]) {
+    if (!cleanTitles.has(`${r.channelName}|${r.videoTitle}`)) {
+      failures.push(
+        `§4 spotlight lists "${r.videoTitle}" (${r.channelName}) which is not a clean video — a paid placement must never appear as clean inventory.`
+      );
+    }
+  }
+
   if (failures.length > 0) throw new ReportConsistencyError(failures);
 }
 
@@ -1209,7 +1307,7 @@ export function renderReportMarkdown(c: CanonicalReport): string {
   const appendixRows = c.appendix
     .map(
       (r) =>
-        `| ${escapeMarkdownCell(r.channelName)} | ${r.videoId} | ${fmt(r.views)} | ${r.published} | ${r.evergreen ? 'Evergreen/Stale (≥180d)' : 'Fresh'} | ${r.source} |`
+        `| ${escapeMarkdownCell(r.channelName)} | ${r.videoId} | ${escapeMarkdownCell(r.videoTitle || '')} | ${r.signal} | ${fmt(r.views)} | ${r.published} | ${r.evergreen ? 'Evergreen/Stale (≥180d)' : 'Fresh'} | ${r.source} |`
     )
     .join('\n');
 
@@ -1220,6 +1318,48 @@ export function renderReportMarkdown(c: CanonicalReport): string {
   const unverifiedLines = c.brands.unverified
     .map((x) => `- **${x.brand}**: ${x.count} signal(s) · ${x.views.toLocaleString()} views · **[Unverified — no documented affiliate program]**`)
     .join('\n');
+
+  // A link that was found and REJECTED must stay visible. Printing "0 affiliate
+  // signals" while silently dropping a detected link is a silent zero by another
+  // name, and it is exactly what a brand's auditor would catch.
+  const demotedLines = c.demotedBrands
+    .map(
+      (x) =>
+        `- **${x.brand}** — ${escapeMarkdownCell(x.channelName)} (${x.videoId}) · ${fmt(x.views)} views · *${x.reason}*`
+    )
+    .join('\n');
+
+  // --- §7 Data Gaps: the missing values, listed rather than zeroed ----------
+  // A row whose view count is null is a MEASUREMENT GAP. It must appear here by
+  // name, so a reader can see exactly which figures are absent and why, instead
+  // of reading a 0 that was never returned by the API.
+  const missingRows = c.appendix.filter((r) => r.views === null);
+  const missingValueRows = missingRows
+    .map((r) => `| ${escapeMarkdownCell(r.channelName)} | ${r.videoId} | n/a |`)
+    .join('\n');
+
+  const gapNotes: string[] = [];
+  if (missingRows.length > 0) {
+    gapNotes.push(
+      `- ${missingRows.length} video(s) had no view count returned by the API (hidden or unavailable statistics); their Snapshot Views are shown as n/a, not 0.`
+    );
+  }
+  const hiddenSubs = c.channelLedger.filter((r) => r.subscribers === null);
+  if (hiddenSubs.length > 0) {
+    gapNotes.push(
+      `- ${hiddenSubs.length} channel(s) returned no subscriber count (hidden by the creator); Subscribers is shown as n/a, not 0.`
+    );
+  }
+  if (c.consistency.insufficient > 0) {
+    gapNotes.push(
+      `- ${c.consistency.insufficient} channel(s) had fewer than three usable uploads; their last-three consistency is marked insufficient and they are not penalised.`
+    );
+  }
+  const gapNotesText = gapNotes.join('\n');
+
+  // Every figure block names its endpoint and capture time, so a reader can
+  // trace it back without trusting the report's word for it.
+  const src = `[source: YouTube Data API v3 · videos.list @ ${c.capturedAtUtc}]`;
 
   return `# ${c.scope.title || `Intel Engine Audit: ${c.scope.query || 'YouTube Intelligence'}`}
 
@@ -1315,7 +1455,15 @@ ${(() => {
 ${consistencyTable || '| — | n/a | n/a | n/a | n/a | n/a |'}
 
 ## 8. Data Gaps & Missing Values
-A missing value is reported as a gap, never rendered as a zero.
+A missing value is reported as a gap, never rendered as a zero. A 0 is a claim
+that the value IS zero, which the API did not make.
+
+**Missing values in this snapshot** (rendered as n/a, never 0):
+
+| Channel | Video ID | Snapshot Views |
+|---|---|---|
+${c.appendix.filter((r) => r.views === null).map((r) => `| ${escapeMarkdownCell(r.channelName)} | ${r.videoId} | n/a |`).join('\n') || '| — | — | — |'}
+
 ${c.channelLedger.filter((r) => r.subscribers === null).map((r) => `- **${escapeMarkdownCell(r.channelName)}**: no subscriber count returned by the API (hidden or unavailable) — shown as n/a, not 0.`).join('\n')}
 ${c.appendix.filter((r) => r.views === null).map((r) => `- **${escapeMarkdownCell(r.channelName)}** (${r.videoId}): no view count returned by the API — shown as n/a, not 0.`).join('\n')}
 ${c.dataGaps.unanalysed.length ? c.dataGaps.unanalysed.map((u) => `- **${escapeMarkdownCell(u.channelName)}** (${fmt(u.views)} views): ${u.reason}`).join('\n') : ''}
@@ -1367,9 +1515,9 @@ ${DETECTION_SCOPE_RATIONALE.residual.map((x) => `- ${x}`).join('\n')}
 ## 10. Provenance Appendix
 All ${c.totals.videos} analysed videos are listed below — not a truncated sample — each traceable to its video ID and API endpoint.
 
-| Channel | Video ID | Snapshot Views | Published | Age Label | Source |
-|---|---|---|---|---|---|
-${appendixRows || '| — | — | n/a | n/a | n/a | n/a |'}
+| Channel | Video ID | Title | Signal | Snapshot Views | Published | Age Label | Source |
+|---|---|---|---|---|---|---|---|
+${appendixRows || '| — | — | — | n/a | n/a | n/a | n/a | n/a |'}
 `;
 }
 

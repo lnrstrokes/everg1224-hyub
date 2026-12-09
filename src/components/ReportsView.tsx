@@ -345,6 +345,52 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const contentCacheKey = activeReport ? `${activeReport.id}_${contentFormat}` : '';
   const activeGeneratedContent = contentCacheKey ? generatedByKey[contentCacheKey] || '' : '';
 
+  /**
+   * Commercial figures for the gap panel.
+   *
+   * These MUST come from the report's canonical object when it has one. The
+   * previous version re-ran `isCommercialSignal()` over `activeReport.mentions`
+   * — a second classifier, over a second input, at a second time — so this panel
+   * could print a different "Classified Videos" count than the body and card of
+   * the very same report. That is the inconsistency class this app is supposed
+   * to make impossible.
+   *
+   * Legacy reports saved before the canonical object existed have no canonical
+   * data; for those we fall back to the stored mentions and SAY SO in the panel,
+   * rather than presenting a derived number as if it were canonical.
+   */
+  const commercialFigures = useMemo(() => {
+    const c = activeReport?.canonical;
+    if (c) {
+      const commercialKeys = new Set(['sponsored_video', 'ad_read', 'affiliate']);
+      const classified = c.buckets
+        .filter((b) => commercialKeys.has(b.key))
+        .reduce((acc, b) => acc + b.videos, 0);
+      const total = c.totals.videos;
+      return {
+        source: 'canonical' as const,
+        classified,
+        noSignal: total - classified,
+        densityPct: total > 0 ? Math.round((classified / total) * 100) : null,
+        avgViews: total > 0 ? Math.round(c.totals.views / total) : null,
+      };
+    }
+    if (!activeReport) {
+      return { source: 'mentions' as const, classified: 0, noSignal: 0, densityPct: null, avgViews: null };
+    }
+    const rows = activeReport.mentions;
+    const classified = rows.filter((m) =>
+      isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)
+    ).length;
+    return {
+      source: 'mentions' as const,
+      classified,
+      noSignal: rows.length - classified,
+      densityPct: rows.length > 0 ? Math.round((classified / rows.length) * 100) : null,
+      avgViews: rows.length > 0 ? Math.round(activeReport.totalViews / rows.length) : null,
+    };
+  }, [activeReport]);
+
   const handleCreateReport = async (e: React.FormEvent) => {
     e.preventDefault();
     setGenerating(true);
@@ -1085,23 +1131,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <div className="text-[10px] text-slate-400 uppercase font-medium">Classified Videos</div>
-                      <div className="text-sm font-medium text-white">{activeReport.mentions.filter((m) => isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)).length}</div>
+                      <div className="text-sm font-medium text-white">{commercialFigures.classified}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-400 uppercase font-medium">No-Signal Videos</div>
-                      <div className="text-sm font-medium text-white">{activeReport.mentions.length - activeReport.mentions.filter((m) => isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)).length}</div>
+                      <div className="text-sm font-medium text-white">{commercialFigures.noSignal}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-400 uppercase font-medium">Signal Density</div>
-                      <div className="text-sm font-medium text-emerald-400">{activeReport.mentions.length > 0 ? Math.round((activeReport.mentions.filter((m) => isCommercialSignal(m.type, m.hasAdsOrMonetization, m.snippet, m.brand)).length / activeReport.mentions.length) * 100) : 0}%</div>
+                      <div className="text-sm font-medium text-emerald-400">{commercialFigures.densityPct === null ? 'n/a' : `${commercialFigures.densityPct}%`}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-400 uppercase font-medium">Avg Views / Video</div>
-                      <div className="text-sm font-medium text-white">{formatViews(activeReport.totalViews / Math.max(1, activeReport.mentions.length))}</div>
+                      <div className="text-sm font-medium text-white">{commercialFigures.avgViews === null ? 'n/a' : formatViews(commercialFigures.avgViews)}</div>
                     </div>
                   </div>
                   <p className="mt-3 text-xs text-slate-500">
                     Commercial signal density represents detected public evidence, not verified advertiser expenditure. No detected commercial signal does not establish that a channel is unmonetised.
+                    {commercialFigures.source === 'canonical' ? ' Figures read from the report\'s canonical object — the same numbers the body and card use.' : ' Figures derived from this report\'s stored mentions (no canonical object on this legacy report).'}
                   </p>
                 </div>
               )}
