@@ -26,6 +26,32 @@ export interface StoredSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
+  /** Slack bot token (xoxb-…). Optional; the webhook alone is enough to post. */
+  slackBotToken: string;
+  /** Slack channel for bot-token posts, e.g. #intel-alerts. */
+  slackChannel: string;
+  /** Google OAuth client id (public). Not a secret, but stored with the rest. */
+  googleOAuthClientId: string;
+  /** Google OAuth client secret. A secret — encrypted at rest like the rest. */
+  googleOAuthClientSecret: string;
+  /**
+   * The user's Google refresh token, from their own consent. This is the
+   * credential that lets the app send mail AS the user. It is encrypted at rest
+   * and is never returned to the browser by any route.
+   */
+  googleOAuthRefreshToken: string;
+  /** The Google account the refresh token belongs to (for display only). */
+  googleOAuthAccount: string;
+  /** Space-separated scopes actually granted, so the UI can show the truth. */
+  googleOAuthScopes: string;
+  /** The Sheet the user chose for scan logging (may differ from googleSheetId). */
+  scanLogSheetId: string;
+  /**
+   * Transient PKCE verifier for an in-flight OAuth flow, stored as
+   * "<nonce>:<verifier>". Cleared the moment the callback consumes it. It is a
+   * secret for the life of the flow, so it lives in the encrypted store.
+   */
+  googleOAuthPkce: string;
   updatedAt: string | null;
 }
 
@@ -37,6 +63,15 @@ const EMPTY: StoredSettings = {
   googleSheetId: '',
   adminEmail: '',
   slackWebhook: '',
+  slackBotToken: '',
+  slackChannel: '',
+  googleOAuthClientId: '',
+  googleOAuthClientSecret: '',
+  googleOAuthRefreshToken: '',
+  googleOAuthAccount: '',
+  googleOAuthScopes: '',
+  scanLogSheetId: '',
+  googleOAuthPkce: '',
   updatedAt: null,
 };
 
@@ -398,6 +433,14 @@ export interface ResolvedSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
+  slackBotToken: string;
+  slackChannel: string;
+  googleOAuthClientId: string;
+  googleOAuthClientSecret: string;
+  googleOAuthRefreshToken: string;
+  googleOAuthAccount: string;
+  googleOAuthScopes: string;
+  scanLogSheetId: string;
   sources: Record<string, 'env' | 'settings' | 'not-set'>;
 }
 
@@ -418,6 +461,17 @@ export async function resolveSettings(): Promise<ResolvedSettings> {
     googleSheetId: envOr('GOOGLE_SHEET_ID', s.googleSheetId),
     adminEmail: envOr('ADMIN_EMAIL', s.adminEmail),
     slackWebhook: envOr('SLACK_WEBHOOK_URL', s.slackWebhook),
+    slackBotToken: envOr('SLACK_BOT_TOKEN', s.slackBotToken),
+    slackChannel: envOr('SLACK_CHANNEL', s.slackChannel),
+    googleOAuthClientId: envOr('GOOGLE_OAUTH_CLIENT_ID', s.googleOAuthClientId),
+    googleOAuthClientSecret: envOr('GOOGLE_OAUTH_CLIENT_SECRET', s.googleOAuthClientSecret),
+    // The refresh token is NEVER env-overridable: it is minted by a user's own
+    // consent and belongs to that consent. An env var here would let a deploy
+    // silently impersonate a different account.
+    googleOAuthRefreshToken: s.googleOAuthRefreshToken,
+    googleOAuthAccount: s.googleOAuthAccount,
+    googleOAuthScopes: s.googleOAuthScopes,
+    scanLogSheetId: envOr('SCAN_LOG_SHEET_ID', s.scanLogSheetId) || envOr('GOOGLE_SHEET_ID', s.googleSheetId),
     sources: {
       youtubeApiKey: (process.env.YOUTUBE_API_KEY || '').trim() ? 'env' : s.youtubeApiKey ? 'settings' : 'not-set',
       geminiApiKeys: envGemini.length ? 'env' : s.geminiApiKeys.length ? 'settings' : 'not-set',
@@ -436,6 +490,33 @@ export async function resolveSettings(): Promise<ResolvedSettings> {
       slackWebhook: (process.env.SLACK_WEBHOOK_URL || '').trim()
         ? 'env'
         : s.slackWebhook
+          ? 'settings'
+          : 'not-set',
+      slackBotToken: (process.env.SLACK_BOT_TOKEN || '').trim()
+        ? 'env'
+        : s.slackBotToken
+          ? 'settings'
+          : 'not-set',
+      slackChannel: (process.env.SLACK_CHANNEL || '').trim()
+        ? 'env'
+        : s.slackChannel
+          ? 'settings'
+          : 'not-set',
+      googleOAuthClientId: (process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim()
+        ? 'env'
+        : s.googleOAuthClientId
+          ? 'settings'
+          : 'not-set',
+      googleOAuthClientSecret: (process.env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim()
+        ? 'env'
+        : s.googleOAuthClientSecret
+          ? 'settings'
+          : 'not-set',
+      // Always 'settings': a refresh token can only come from a user's consent.
+      googleOAuthRefreshToken: s.googleOAuthRefreshToken ? 'settings' : 'not-set',
+      scanLogSheetId: (process.env.SCAN_LOG_SHEET_ID || '').trim()
+        ? 'env'
+        : s.scanLogSheetId
           ? 'settings'
           : 'not-set',
     },
@@ -460,6 +541,15 @@ export interface MaskedSettings {
   googleSheetId: string;
   adminEmail: string;
   slackWebhook: string;
+  slackBotToken: string;
+  slackChannel: string;
+  googleOAuthClientId: string;
+  googleOAuthClientSecret: string;
+  /** Never the token itself — only whether one is stored, plus the account. */
+  googleOAuthRefreshToken: string;
+  googleOAuthAccount: string;
+  googleOAuthScopes: string;
+  scanLogSheetId: string;
   updatedAt: string | null;
   has: {
     youtubeApiKey: boolean;
@@ -469,7 +559,17 @@ export interface MaskedSettings {
     googleSheetId: boolean;
     adminEmail: boolean;
     slackWebhook: boolean;
+    slackBotToken: boolean;
+    slackChannel: boolean;
+    googleOAuthClientId: boolean;
+    googleOAuthClientSecret: boolean;
+    googleOAuthRefreshToken: boolean;
+    scanLogSheetId: boolean;
   };
+  /** True when a Google account has actually granted consent (refresh token present). */
+  googleConnected: boolean;
+  /** True when Slack can deliver by either transport. */
+  slackConnected: boolean;
   counts: { geminiKeys: number; groqKeys: number };
   sources: Record<string, 'env' | 'settings' | 'not-set'>;
   storage: 'vercel-kv' | 'local-file' | 'unavailable';
@@ -505,6 +605,16 @@ export async function maskedSettings(): Promise<MaskedSettings> {
     googleSheetId: r.googleSheetId ? maskValue(r.googleSheetId) : '',
     adminEmail: r.adminEmail, // not a secret — shown so the user can verify digests land
     slackWebhook: r.slackWebhook ? maskValue(r.slackWebhook) : '',
+    slackBotToken: r.slackBotToken ? maskValue(r.slackBotToken) : '',
+    slackChannel: r.slackChannel, // a channel name is not a secret
+    googleOAuthClientId: r.googleOAuthClientId, // public by design (it is in the consent URL)
+    googleOAuthClientSecret: r.googleOAuthClientSecret ? maskValue(r.googleOAuthClientSecret) : '',
+    // The refresh token is a bearer credential for the user's mailbox. We report
+    // ONLY whether one exists — never a mask, never a fragment.
+    googleOAuthRefreshToken: r.googleOAuthRefreshToken ? 'connected' : '',
+    googleOAuthAccount: r.googleOAuthAccount,
+    googleOAuthScopes: r.googleOAuthScopes,
+    scanLogSheetId: r.scanLogSheetId ? maskValue(r.scanLogSheetId) : '',
     updatedAt: stored.updatedAt,
     has: {
       youtubeApiKey: Boolean(r.youtubeApiKey),
@@ -514,7 +624,15 @@ export async function maskedSettings(): Promise<MaskedSettings> {
       googleSheetId: Boolean(r.googleSheetId),
       adminEmail: Boolean(r.adminEmail),
       slackWebhook: Boolean(r.slackWebhook),
+      slackBotToken: Boolean(r.slackBotToken),
+      slackChannel: Boolean(r.slackChannel),
+      googleOAuthClientId: Boolean(r.googleOAuthClientId),
+      googleOAuthClientSecret: Boolean(r.googleOAuthClientSecret),
+      googleOAuthRefreshToken: Boolean(r.googleOAuthRefreshToken),
+      scanLogSheetId: Boolean(r.scanLogSheetId),
     },
+    googleConnected: Boolean(r.googleOAuthRefreshToken),
+    slackConnected: Boolean(r.slackWebhook || (r.slackBotToken && r.slackChannel)),
     counts: { geminiKeys: r.geminiApiKeys.length, groqKeys: r.groqApiKeys.length },
     sources: r.sources,
     storage: storageBackend(),

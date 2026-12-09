@@ -306,7 +306,7 @@ export function normalizeSignalType(
   hasAdsOrMonetization: boolean | undefined,
   snippet?: string,
   brand?: string
-): 'sponsored_video' | 'ad_read' | 'affiliate' | 'donation' | 'unsponsored' {
+): 'sponsored_video' | 'ad_read' | 'affiliate' | 'donation' | 'unverified_commercial' | 'unsponsored' {
   if (rawType === 'donation') return 'donation';
   const combinedText = `${snippet || ''} ${brand || ''}`;
   const hasDonationMarker = DONATION_DOMAIN_RX.test(combinedText);
@@ -319,7 +319,20 @@ export function normalizeSignalType(
     return 'sponsored_video';
   }
   if (rawType === 'ad_read') return 'ad_read';
-  if (rawType === 'affiliate') return 'affiliate';
+  if (rawType === 'affiliate') {
+    // THE registry gate, applied on the client too.
+    //
+    // The server's canonical builder demotes an affiliate signal whose brand has
+    // no documented program. This client classifier did not, so the dashboard
+    // counted a Runwayml link as a commercial signal while the report for the
+    // same data demoted it to clean — the dashboard and the report disagreed
+    // about the same video. Both now read the same registry.
+    //
+    // A demoted link is NOT 'unsponsored': it is commercial evidence without a
+    // documented program, and it must not inflate clean/untapped inventory.
+    if (brand && isKnownNoProgramBrand(brand)) return 'unverified_commercial';
+    return 'affiliate';
+  }
   return hasAdsOrMonetization ? 'sponsored_video' : 'unsponsored';
 }
 
@@ -500,7 +513,7 @@ export function computeBrandSanitizationAudit(mentions: Mention[]): BrandSanitiz
     const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
     const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
     const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
-    if (signal === 'unsponsored' || signal === 'donation') continue;
+    if (signal === 'unsponsored' || signal === 'donation' || signal === 'unverified_commercial') continue;
 
     const raw = (m.brand || '').trim();
     if (
@@ -929,7 +942,7 @@ export function clusterMentionsByBrand(mentions: Mention[]): BrandCluster[] {
     const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
     const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
     const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
-    if (signal === 'unsponsored' || signal === 'donation') continue;
+    if (signal === 'unsponsored' || signal === 'donation' || signal === 'unverified_commercial') continue;
     const sanitized = sanitizeBrandLabel(m.brand, m.channelName, signal);
     if (sanitized.isSelfPromotion) {
       continue;
@@ -987,7 +1000,7 @@ export function computeAdFormatBreakdown(mentions: Mention[]): AdFormatMetric[] 
     const cleanedType = reclassified.isExcluded ? reclassified.type : m.type;
     const cleanedHasAds = reclassified.isExcluded ? reclassified.hasAdsOrMonetization : m.hasAdsOrMonetization;
     const signal = normalizeSignalType(cleanedType, cleanedHasAds ?? m.hasAdsOrMonetization, m.snippet, m.brand);
-    if (signal === 'unsponsored' || signal === 'donation') continue;
+    if (signal === 'unsponsored' || signal === 'donation' || signal === 'unverified_commercial') continue;
     const cur = totalsByType.get(signal) || { count: 0, totalViews: 0 };
     cur.count += 1;
     cur.totalViews += m.viewCount || 0;
