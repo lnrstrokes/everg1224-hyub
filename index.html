@@ -6,7 +6,7 @@
     <title>Evergreen Intel Engine — YouTube Creator Sponsorship Intelligence</title>
     <meta name="description" content="YouTube Creator Sponsorship Intelligence & Market Analytics Platform" />
 
-    <!-- PWA -->
+    <!-- PWA />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#020617" />
     <meta name="color-scheme" content="dark" />
@@ -26,14 +26,20 @@
     <meta name="format-detection" content="telephone=no" />
 
     <!-- Social -->
+    <!-- og:image / twitter:image MUST be absolute: a crawler cannot resolve a
+         relative path, so a shared link rendered with no image. -->
     <meta property="og:title" content="Evergreen Intel Engine" />
     <meta property="og:description" content="YouTube Creator Sponsorship Intelligence & Market Analytics Platform" />
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="/icons/og-image.png" />
+    <meta property="og:url" content="https://evergreen-engine-hub.vercel.app/" />
+    <meta property="og:image" content="https://evergreen-engine-hub.vercel.app/icons/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Evergreen Intel Engine dashboard" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="/icons/og-image.png" />
+    <meta name="twitter:title" content="Evergreen Intel Engine" />
+    <meta name="twitter:description" content="YouTube Creator Sponsorship Intelligence & Market Analytics Platform" />
+    <meta name="twitter:image" content="https://evergreen-engine-hub.vercel.app/icons/og-image.png" />
   </head>
   <body>
     <div id="root"></div>
