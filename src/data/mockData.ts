@@ -58,6 +58,25 @@ export const defaultStrategyPacks: StrategyPack[] = [
       'Identify productivity and design tutorials with zero text-based commercial signals and strong AI software buyer overlap.',
   },
   {
+    id: 'strat_4',
+    name: '3-Day Pathway: Day 1 Discovery',
+    niche: '3-Day Earning Pathway',
+    keywords: [
+      'best AI video generators 2027',
+      'n8n automation tutorial',
+      'Skool vs Kajabi',
+      'best web hosting for beginners',
+      'vibe coding tutorial',
+      'YouTube SEO tools',
+    ],
+    locations: ['US', 'GB', 'CA', 'AU'],
+    brands: ['Higgsfield', 'Hostinger', 'Vidiq', 'HubSpot'],
+    durationDays: 3,
+    isActive: false,
+    description:
+      'Runs all six core Day 1 searches in one click (append mode). Then filter, export, and follow Day 2 and Day 3 steps.',
+  },
+  {
     id: 'strat_3',
     name: 'EdTech & Knowledge Worker Verticals',
     niche: 'Education',

@@ -102,6 +102,8 @@ export interface Lead {
   dynamicScore?: number;
   /** Flag set when video title/description contains high-risk sentiment keywords (scam, expose, critique, fake, warning, avoid, danger, accident) */
   isHighRisk: boolean;
+  /** Human-only opt-in: channel has agreed to be on the verified roster. Never auto-set. */
+  verifiedRoster?: boolean;
   /** Last three uploads, measured. Advisory signal — never a filter. */
   lastThree?: LastThreeUploads;
   scoreBreakdown?: {

@@ -558,6 +558,24 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <Download className="w-3.5 h-3.5" />
               <span>Export Session ({leads.length})</span>
             </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                const d = new Date().toISOString().substring(0, 10);
+                await onGenerateAndSaveReport({
+                  title: `Weekly Brief - ${d}`,
+                  reportType: 'full_market',
+                  category: 'Weekly Brief',
+                  dateWindow: '30d',
+                });
+              }}
+              disabled={mentions.length === 0}
+              className="flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all disabled:opacity-50"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>Weekly Brief</span>
+            </button>
           </div>
         </div>
 

@@ -47,6 +47,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenMarketOpportunityMap,
   onOpenSponsoredMentions,
 }) => {
+  const [dayState, setDayState] = React.useState<Record<string, boolean>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('ee_3day_tracker') || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const toggleDay = (key: string) => {
+    setDayState((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem('ee_3day_tracker', JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
   const totalDailyReach = leads.reduce((acc, l) => acc + (l.dailyViews || 0), 0);
   const monthlyReachM = ((totalDailyReach * 30) / 1000000).toFixed(2);
   const emailFoundCount = leads.filter((l) => Boolean(l.email)).length;
@@ -90,6 +108,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="mt-2.5 text-sm sm:text-base text-slate-300 max-w-3xl leading-relaxed">
             AI brands can acquire attention in unsaturated verticals (Real Estate, Finance, Education, Productivity, Design) across less saturated placement inventory than saturated AI-niche videos—using mutually exclusive signal auditing.
           </p>
+        </div>
+      </div>
+
+      {/* 3-Day Pathway tracker */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-base font-bold text-white">3-Day Earning Pathway</h2>
+          <span className="text-[11px] text-slate-400">Saved on this device</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {[
+            { key: 'day1', label: 'Day 1 — Discover', desc: 'Run searches, filter, export leads.' },
+            { key: 'day2', label: 'Day 2 — Qualify', desc: 'Short list, reports, pitch.' },
+            { key: 'day3', label: 'Day 3 — Outreach', desc: 'Send, follow up, publish brief.' },
+          ].map((d) => (
+            <button
+              key={d.key}
+              type="button"
+              onClick={() => toggleDay(d.key)}
+              className={`text-left p-3.5 rounded-xl border transition-all ${
+                dayState[d.key]
+                  ? 'bg-emerald-500/10 border-emerald-500/30'
+                  : 'bg-slate-950/50 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <span className={`w-4 h-4 rounded border flex items-center justify-center text-[10px] font-bold ${
+                  dayState[d.key] ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-600 text-slate-500'
+                }`}>{dayState[d.key] ? '✓' : ''}</span>
+                <span className="font-bold text-white text-sm">{d.label}</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5">{d.desc}</p>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Data gaps */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6">
+        <h2 className="text-base font-bold text-white mb-2">Data Gaps (honest)</h2>
+        <p className="text-[11px] text-slate-400 mb-3">Missing values are not zero. Hidden counts show as n/a.</p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-3.5 rounded-xl bg-slate-950/50 border border-slate-800">
+            <div className="text-[11px] text-slate-400 uppercase">Hidden subscriber counts</div>
+            <div className="text-lg font-bold text-amber-300 mt-0.5">{leads.filter((l) => !l.subscribers || l.subscribers <= 0).length}</div>
+          </div>
+          <div className="p-3.5 rounded-xl bg-slate-950/50 border border-slate-800">
+            <div className="text-[11px] text-slate-400 uppercase">Videos missing view count</div>
+            <div className="text-lg font-bold text-amber-300 mt-0.5">{mentions.filter((m) => !m.viewCount || m.viewCount <= 0).length}</div>
+          </div>
         </div>
       </div>
 

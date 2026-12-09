@@ -52,7 +52,7 @@ export const StrategyView: React.FC<StrategyViewProps> = ({ strategies, onActiva
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold shadow-sm transition-all bg-blue-600 hover:bg-blue-500 text-white shadow-blue-500/20"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>Activate &amp; Run Fresh Search</span>
+                <span>Activate &amp; Run All Searches</span>
               </button>
             </div>
 

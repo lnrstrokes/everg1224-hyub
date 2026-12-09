@@ -70,6 +70,14 @@ function hasEmail(r: ApprovedRow): boolean {
   return Boolean(r.email && r.email.trim());
 }
 
+function emailDomainType(r: ApprovedRow): 'business' | 'gmail' | 'none' {
+  const email = (r.email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) return 'none';
+  const domain = email.split('@')[1] || '';
+  if (domain === 'gmail.com' || domain === 'googlemail.com') return 'gmail';
+  return 'business';
+}
+
 function hasWhatsApp(r: ApprovedRow): boolean {
   return Boolean((r.whatsappLink && r.whatsappLink.trim()) || (r.phone && r.phone.trim()));
 }
@@ -121,6 +129,7 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [contactFilter, setContactFilter] = useState<ContactFilter>('contact');
+  const [emailTypeFilter, setEmailTypeFilter] = useState<'all' | 'business' | 'gmail'>('all');
   const [sortKey, setSortKey] = useState<SortKey>('newest');
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [removing, setRemoving] = useState<Record<string, boolean>>({});
@@ -200,6 +209,9 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
     // still exposes them, with the reason, so nothing is silently hidden.
     const list = rows.filter((r) => {
       if (!matchesContact(r, contactFilter)) return false;
+      if (emailTypeFilter !== 'all') {
+        if (emailDomainType(r) !== emailTypeFilter) return false;
+      }
       if (!q) return true;
       return (
         r.channelName.toLowerCase().includes(q) ||
@@ -341,6 +353,19 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
           </label>
 
           <label className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2">
+            <span className="text-[10px] uppercase tracking-wide text-slate-400 shrink-0">Email type</span>
+            <select
+              value={emailTypeFilter}
+              onChange={(e) => setEmailTypeFilter(e.target.value as any)}
+              className="bg-transparent text-xs text-white focus:outline-none"
+            >
+              <option value="all" className="bg-slate-900">All</option>
+              <option value="business" className="bg-slate-900">Business domain</option>
+              <option value="gmail" className="bg-slate-900">Gmail</option>
+            </select>
+          </label>
+
+          <label className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-2">
             <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             <select
               value={sortKey}
@@ -474,6 +499,13 @@ export const ApprovedContactsView: React.FC<ApprovedContactsViewProps> = ({ onNo
                         {hasEmail(r) ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 break-all">
                             <Mail className="w-3 h-3 shrink-0" /> {r.email}
+                            <span className={`ml-1 px-1 rounded text-[9px] font-bold ${
+                              emailDomainType(r) === 'gmail'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-blue-500/20 text-blue-300'
+                            }`}>
+                              {emailDomainType(r) === 'gmail' ? 'Gmail' : 'Business'}
+                            </span>
                           </span>
                         ) : (
                           <span className="text-xs text-slate-500">—</span>

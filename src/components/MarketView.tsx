@@ -39,6 +39,7 @@ interface MarketViewProps {
   cpmSettings?: CpmSettings;
   onJumpToUntapped: () => void;
   onExportOpportunityCsv?: (rows: ChannelOpportunityRow[], label: string) => void;
+  onToggleVerifiedRoster?: (leadId: string) => void;
 }
 
 export function matchesDateWindow(daysSincePublished: number | undefined, dateWindow: DateWindow): boolean {
@@ -67,6 +68,7 @@ export const MarketView: React.FC<MarketViewProps> = ({
   cpmSettings = DEFAULT_CPMS,
   onJumpToUntapped,
   onExportOpportunityCsv,
+  onToggleVerifiedRoster,
 }) => {
   const [dateWindow, setDateWindow] = useState<DateWindow>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('');
@@ -461,7 +463,27 @@ export const MarketView: React.FC<MarketViewProps> = ({
                   {filteredOpportunityRows.slice(0, 60).map((row) => (
                     <tr key={row.channelKey} className="hover:bg-slate-800/25 transition-colors">
                       <td className="py-3.5 px-5 min-w-[200px]">
-                        <div className="font-semibold text-white truncate max-w-[240px]">{row.channelName}</div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="font-semibold text-white truncate max-w-[240px]">{row.channelName}</div>
+                          {(() => {
+                            const l = leads.find((x) => x.id === row.channelKey || x.channelName === row.channelName);
+                            if (!l) return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => onToggleVerifiedRoster && onToggleVerifiedRoster(l.id)}
+                                title="Human-only: mark this channel as on the verified roster"
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                  l.verifiedRoster
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}
+                              >
+                                {l.verifiedRoster ? 'Verified roster' : 'Mark verified'}
+                              </button>
+                            );
+                          })()}
+                        </div>
                         <div className="text-xs text-slate-400 mt-0.5 truncate max-w-[260px]">
                           {row.handle} · {row.country}
                           {row.email ? ` · ${row.email}` : ' · Comment ready'}

@@ -1090,18 +1090,27 @@ export default function App() {
     }
   };
 
-  const handleActivateStrategyAndSearch = (pack: StrategyPack) => {
+  const handleActivateStrategyAndSearch = async (pack: StrategyPack) => {
     setStrategies((prev) => prev.map((s) => ({ ...s, isActive: s.id === pack.id })));
-    const firstKeyword = pack.keywords[0] || pack.niche;
     const region = pack.locations[0] || '';
-    handleRunFreshSearch({
-      query: firstKeyword,
-      regionCode: region,
-      order: 'relevance',
-      maxResults: 50,
-      dateWindow: 'all',
-      appendMode: true,
-    });
+    // Run every keyword in the pack (Day 1 of the 3-day pathway runs all
+    // core terms in one click). Append mode keeps history intact.
+    for (const kw of pack.keywords) {
+      await handleRunFreshSearch({
+        query: kw,
+        regionCode: region,
+        order: 'relevance',
+        maxResults: 50,
+        dateWindow: 'all',
+        appendMode: true,
+      });
+    }
+  };
+
+  const handleToggleVerifiedRoster = (leadId: string) => {
+    setLeads((prev) =>
+      prev.map((l) => (l.id === leadId ? { ...l, verifiedRoster: !l.verifiedRoster } : l))
+    );
   };
 
   const handleFunnelStageClick = (stage: number) => {
@@ -1216,6 +1225,7 @@ export default function App() {
               setCurrentTab('mentions');
             }}
             onExportOpportunityCsv={handleExportOpportunityCsv}
+            onToggleVerifiedRoster={handleToggleVerifiedRoster}
           />
         )}
         {currentTab === 'queue' && (
