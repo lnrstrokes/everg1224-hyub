@@ -8,6 +8,7 @@ import {
   TEXT_ONLY_CLEAN_DISCLAIMER,
 } from '../utils/intelligence';
 import { isInstitutionalMention } from '../utils/institutional';
+import { buildDataQualityWarnings } from '../utils/dataQuality';
 import {
   TrendingUp,
   Users,
@@ -20,6 +21,7 @@ import {
   ArrowRight,
   Info,
   ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface DashboardViewProps {
@@ -159,6 +161,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="text-lg font-bold text-amber-300 mt-0.5">{mentions.filter((m) => !m.viewCount || m.viewCount <= 0).length}</div>
           </div>
         </div>
+      </div>
+
+      {/* Data Quality Warnings */}
+      <div className="bg-slate-900/60 backdrop-blur-md rounded-2xl border border-slate-800 p-5 sm:p-6">
+        <h2 className="text-base font-bold text-white mb-2">Data Quality Warnings</h2>
+        <p className="text-[11px] text-slate-400 mb-3">Missing values are reported as gaps, never as zeros.</p>
+        <ul className="space-y-1.5">
+          {buildDataQualityWarnings(leads, mentions).map((w, i) => (
+            <li key={i} className="flex items-start gap-2 text-[11px] sm:text-xs text-slate-300">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span>{w.message}</span>
+            </li>
+          ))}
+        </ul>
       </div>
 
       {/* Two Complementary Intelligence Products */}

@@ -128,6 +128,7 @@ export const EVIDENCE_STATUS_HINT: Record<EvidenceStatus, string> = {
   UNKNOWN: 'Not scanned. No description/comments were available for this video.',
   'NOT DETECTED':
     'No link-bearing commercial signal found in the description, top comments or channel description. Link-free verbal mentions, undisclosed placements and on-screen visuals leave no textual trace — this does not prove the video is unmonetized.',
+  'NEEDS REVIEW': 'Flagged for a human check. Automated detection alone is not enough to classify this item.',
 };
 
 /**

@@ -8,6 +8,7 @@ export type TabType =
   | 'ai'
   | 'reports'
   | 'intel'
+  | 'opportunities'
   | 'approve'
   | 'settings';
 export type ViewMode = 'table' | 'cards';
@@ -131,9 +132,9 @@ export interface Mention {
   snippet: string;
   location: string;
   verifiedAt: string;
-  /** Evidence status: OBSERVED / INFERRED / VERIFIED / UNKNOWN / NOT DETECTED. 
-   * Automated detection ≠ human verification. Not equated with UNMONETISED. */
-  evidenceStatus?: 'OBSERVED' | 'INFERRED' | 'VERIFIED' | 'UNKNOWN' | 'NOT DETECTED';
+  /** Evidence status: OBSERVED / INFERRED / VERIFIED / UNKNOWN / NOT DETECTED / NEEDS REVIEW.
+   * Automated detection ≠ human verification. VERIFIED is human-only. Not equated with UNMONETISED. */
+  evidenceStatus?: 'OBSERVED' | 'INFERRED' | 'VERIFIED' | 'UNKNOWN' | 'NOT DETECTED' | 'NEEDS REVIEW';
   viewCount?: number;
   dailyViews?: number;
   daysSincePublished?: number;

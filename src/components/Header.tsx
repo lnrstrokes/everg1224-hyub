@@ -10,6 +10,7 @@ import {
   Cpu, 
   FileText, 
   Sparkles,
+  Target,
   Settings,
   Download,
   Lock,
@@ -49,6 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'ai', label: 'AI Command', icon: <Cpu className="w-4 h-4" /> },
     { id: 'reports', label: 'Reports', icon: <FileText className="w-4 h-4" /> },
     { id: 'intel', label: 'Intel Report', icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'opportunities', label: 'Opportunity Finder', icon: <Target className="w-4 h-4" /> },
     { id: 'approve', label: 'Approve Leads', icon: <CheckCircle2 className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -89,7 +91,7 @@ export const Header: React.FC<HeaderProps> = ({
                 type="button"
                 onClick={onRefresh}
                 disabled={refreshing}
-                title="Re-read saved searches and reports from storage (no new scan, no API cost)"
+                title="Re-read saved searches and reports from storage (no new scan, no API cost). Reports are snapshots captured at generation time; refresh will not change their numbers. Run a new search and generate a report to update them."
                 aria-label="Refresh saved data from storage"
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/80 text-xs font-semibold transition-all disabled:opacity-60"
               >

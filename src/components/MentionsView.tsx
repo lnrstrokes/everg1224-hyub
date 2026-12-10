@@ -86,6 +86,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
       VERIFIED: 0,
       UNKNOWN: 0,
       'NOT DETECTED': 0,
+      'NEEDS REVIEW': 0,
     };
     for (const m of mentions) counts[getEvidenceStatus(m)] += 1;
     return counts;
@@ -97,6 +98,7 @@ export const MentionsView: React.FC<MentionsViewProps> = ({
     VERIFIED: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     UNKNOWN: 'bg-slate-500/15 text-slate-300 border-slate-500/30',
     'NOT DETECTED': 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    'NEEDS REVIEW': 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   };
 
   let filtered = mentions.filter((m) => {

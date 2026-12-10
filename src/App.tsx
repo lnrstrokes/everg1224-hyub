@@ -25,6 +25,7 @@ import { StrategyView } from './components/StrategyView';
 import { AiStudioView } from './components/AiStudioView';
 import { ReportsView } from './components/ReportsView';
 import { AudienceIntelView } from './components/AudienceIntelView';
+import { OpportunityWorkspaceView } from './components/OpportunityWorkspaceView';
 import { SettingsView } from './components/SettingsView';
 import { ChatView } from './components/ChatView';
 import { OutreachApprovalView } from './components/OutreachApprovalView';
@@ -1398,6 +1399,13 @@ export default function App() {
             leads={leads}
             mentions={mentions}
             lastQuery={lastQuery}
+            onNotify={showToast}
+          />
+        )}
+        {currentTab === 'opportunities' && (
+          <OpportunityWorkspaceView
+            leads={leads}
+            mentions={mentions}
             onNotify={showToast}
           />
         )}

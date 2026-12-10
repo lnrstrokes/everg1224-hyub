@@ -513,6 +513,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <p className="text-xs sm:text-sm text-slate-400 mt-1">
               Build Competitor Commercial Activity and Clean Video reports, compare any two reports at the channel level, or repurpose findings with mandatory YouTube API timestamps.
             </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Reports are snapshots of a captured search. The Refresh button reloads saved data but does not regenerate a report; run a new search and generate a new report to update the numbers.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
