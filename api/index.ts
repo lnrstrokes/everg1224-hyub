@@ -35,6 +35,7 @@ import {
   isAffiliateBrand,
   isKnownNoProgramBrand,
   brandKey,
+  lookupBrand,
 } from '../src/report/brand-registry.js';
 import {
   buildAuthUrl,
@@ -699,8 +700,15 @@ function sanitizeDetectedBrand(
   // A single common English word is a parsing artifact, not a brand. Filter it
   // outright: tagging it and still counting it let "Open" hold a twelfth of the
   // affiliate view pool as a sponsor that does not exist.
+  //
+  // BUT a word that is a real, registered brand is not an artifact. "Notion",
+  // "Linear", "Figma" and "Clay" are in this list because they are also
+  // ordinary English words — and the list was silently deleting genuine
+  // sponsorships, reporting a Notion ad read as "Unattributed". The registry is
+  // the authority on what is a brand, so it wins over the word list. This is the
+  // same rule the client sanitizer applies, so the card and the report agree.
   const isSingleWord = !/\s/.test(cleaned);
-  if (isSingleWord && COMMON_SINGLE_WORDS.has(lower)) {
+  if (isSingleWord && COMMON_SINGLE_WORDS.has(lower) && !lookupBrand(cleaned)) {
     return {
       brand: '',
       isSelfPromotion: false,
@@ -2496,11 +2504,25 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
       signal = 'unverified_commercial';
     }
 
-    const isCommercial = Boolean(
-      m.hasAdsOrMonetization && signal !== 'unsponsored' && signal !== 'donation'
-    );
+    // The signal is the authority on whether this row is commercial. Requiring
+    // `hasAdsOrMonetization` as well erased real signals: a row whose type is
+    // `sponsored_video` (or an evidence-backed `affiliate`) but which arrived
+    // without that boolean was labelled `None (Clean Video)` — i.e. a detected
+    // paid placement was reported as clean inventory, and the sponsor's name
+    // was thrown away before §2 and §3 ever saw it.
+    const isCommercial = Boolean(signal !== 'unsponsored' && signal !== 'donation');
 
     const cleanCode = sanitizeServerPromoCode(m.code);
+
+    // When the brand was REJECTED by the sanitizer but the row still carries
+    // commercial evidence (`unverified_commercial`), the real brand name must
+    // survive. Replacing it with the placeholder `None (Clean Video)` made the
+    // canonical builder classify the row as "Unattributed", so §3 could not say
+    // WHICH brand had no documented program — the reader saw a silent zero
+    // instead of the disclosure that bucket exists to provide. `checked.brand`
+    // is empty here, so fall back to the raw name the scan actually found.
+    const rejectedButCommercial =
+      signal === 'unverified_commercial' && !checked.brand && hasRawBrand;
 
     return {
       ...m,
@@ -2516,7 +2538,7 @@ app.post('/api/reports/generate', requireAdminAuth, async (req, res) => {
           ? 'Self-Promotion (Excluded)'
           : !isCommercial
           ? 'None (Clean Video)'
-          : checked.brand || 'Unattributed Commercial Signal',
+          : checked.brand || (rejectedButCommercial ? rawBrand : 'Unattributed Commercial Signal'),
       qaNote:
         checked.qaNote ||
         (isSelfPromo ? `Excluded self-promotion "${rawBrand}"` : undefined),

@@ -1,6 +1,6 @@
 import { Lead, Mention, CpmSettings } from '../types.js';
 import { reclassifyExcludedToUnsponsored } from './exclusionList.js';
-import { isKnownNoProgramBrand } from '../report/brand-registry.js';
+import { isKnownNoProgramBrand, isAffiliateBrand, lookupBrand } from '../report/brand-registry.js';
 
 export { reclassifyExcludedToUnsponsored } from './exclusionList.js';
 export { isKnownNoProgramBrand } from '../report/brand-registry.js';
@@ -315,11 +315,16 @@ export function normalizeSignalType(
   if (hasDonationMarker && !hasExplicitPaidClause && rawType !== 'ad_read') {
     return 'donation';
   }
-  if (hasAdsOrMonetization === false || rawType === 'unsponsored') return 'unsponsored';
+  // An explicit paid type wins over the boolean. This check used to run first,
+  // so a row typed `sponsored_video` that arrived with `hasAdsOrMonetization:
+  // false` was classified `unsponsored` — the dashboard showed a detected paid
+  // placement as clean inventory, and it disagreed with the server report for
+  // the same row. The type is the stronger evidence; the boolean is a hint.
   if (rawType === 'sponsored_video' || rawType === 'product_placement' || rawType === 'co_branding') {
     return 'sponsored_video';
   }
   if (rawType === 'ad_read') return 'ad_read';
+  if (hasAdsOrMonetization === false || rawType === 'unsponsored') return 'unsponsored';
   if (rawType === 'affiliate') {
     // THE registry gate, applied on the client too.
     //
@@ -331,7 +336,12 @@ export function normalizeSignalType(
     //
     // A demoted link is NOT 'unsponsored': it is commercial evidence without a
     // documented program, and it must not inflate clean/untapped inventory.
-    if (brand && isKnownNoProgramBrand(brand)) return 'unverified_commercial';
+    //
+    // The gate is `!isAffiliateBrand`, not just `isKnownNoProgramBrand`: a brand
+    // that is simply absent from the registry has no documented program either,
+    // and the server demotes it. Checking only the known-none list left every
+    // unlisted brand counted as a real affiliate signal on the client.
+    if (brand && !isAffiliateBrand(brand)) return 'unverified_commercial';
     return 'affiliate';
   }
   return hasAdsOrMonetization ? 'sponsored_video' : 'unsponsored';
@@ -480,8 +490,14 @@ export function sanitizeBrandLabel(
 
   // A single common word is a parsing artifact, not a brand: filter it outright
   // so common-word artifacts never reach a card as a sponsor.
+  //
+  // BUT a word that is a real, registered brand is not an artifact. "Notion",
+  // "Linear", "Figma" and "Clay" are all in the common-word list above because
+  // they are also ordinary English words — and that list was silently deleting
+  // genuine sponsorships, reporting a Notion ad read as "Unattributed". The
+  // registry is the authority on what is a brand, so it wins over the word list.
   const isSingleWord = !/\s/.test(trimmed);
-  if (isSingleWord && CLIENT_COMMON_SINGLE_WORDS.has(lower)) {
+  if (isSingleWord && CLIENT_COMMON_SINGLE_WORDS.has(lower) && !lookupBrand(trimmed)) {
     return {
       label: 'Unattributed Commercial Signal',
       isExternalBrand: false,

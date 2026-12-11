@@ -512,16 +512,13 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
   const classified = reconciled.map((m) => {
     const brand = String(m.brand || '').trim();
 
-    // --- Exclusion Rule: reclassify excluded brand signals to unsponsored ---
-    // If the brand is in the exclusion list (self-promotion, parsing artifacts),
-    // reclassify its signal to 'unsponsored' before computing commercial totals.
-    if (isExcludedBrandSignal(brand)) {
-      return { ...m, signal: 'unsponsored' as SignalKey, brand: undefined };
-    }
-
-    // A sponsored_video row with no attributable brand is a sponsorship, not an
-    // affiliate link. It belongs in its own line — a sponsorship does not need
-    // an affiliate program, so it must never sit in the affiliate gate.
+    // --- A sponsored_video row is a sponsorship, whatever its brand says. ---
+    // This MUST run before the exclusion rule below. `Unattributed Commercial
+    // Signal` is in EXCLUSION_LIST (it is a parsing artifact when it appears as
+    // a *brand*), so a sponsored video whose sponsor could not be named was
+    // being reclassified to `unsponsored` — a detected paid placement reported
+    // as clean inventory, which is the single most damaging error this report
+    // can make. The signal, not the brand string, decides that it is paid.
     if (m.signal === 'sponsored_video') {
       const unattributed =
         !brand ||
@@ -536,6 +533,13 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
         });
       }
       return m;
+    }
+
+    // --- Exclusion Rule: reclassify excluded brand signals to unsponsored ---
+    // If the brand is in the exclusion list (self-promotion, parsing artifacts),
+    // reclassify its signal to 'unsponsored' before computing commercial totals.
+    if (isExcludedBrandSignal(brand)) {
+      return { ...m, signal: 'unsponsored' as SignalKey, brand: undefined };
     }
 
     // A row the upstream sanitizer already demoted to unverified_commercial:
@@ -925,8 +929,13 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
     `Mutually exclusive signal counts: ${bucketOf('sponsored_video').videos} sponsored_video, ${bucketOf('ad_read').videos} ad_read, ${bucketOf('affiliate').videos} affiliate` +
     (bucketOf('donation').videos > 0 ? `, ${bucketOf('donation').videos} donation/tip links (non-commercial)` : '') +
     `, and ${bucketOf('unsponsored').videos} Clean Videos (${cleanSplit.monetized.videos} within monetized channels, ${cleanSplit.untapped.videos} on unmonetized/fully untapped channels). ` +
+    // The sentence must name the bucket the demotion actually landed in. It
+    // used to say "demoted to clean", while the code demotes to
+    // `unverified_commercial` — so the summary claimed clean inventory that §2
+    // then reported as 0 clean videos added, and the reader was told a paid
+    // link had become a clean one. It did not.
     (registryDemotions.length > 0
-      ? `${registryDemotions.length} affiliate signal(s) were demoted to clean because their brand has no documented affiliate program, so the monetized-channel count reflects only verified programs. `
+      ? `${registryDemotions.length} affiliate signal(s) were demoted to "unverified commercial" — not to clean — because their brand has no documented affiliate program, so the monetized-channel count reflects only verified programs and those videos are NOT counted as clean inventory. `
       : '') +
     `Pinned video list: ${pinned.length} IDs (report ${reportVersion}${pinChanged ? ', re-captured this run' : ', unchanged'}). ${disclaimer}`;
 
@@ -961,7 +970,7 @@ export function buildCanonicalReport(input: BuildCanonicalInput): CanonicalRepor
       rule: '5. Brand Registry (single source of truth)',
       change:
         registryDemotions.length > 0
-          ? `${registryDemotions.length} affiliate signal(s) demoted to clean because the brand has no documented affiliate program. §2 and §3 now read the same registry, so they cannot disagree.`
+          ? `${registryDemotions.length} affiliate signal(s) demoted to "unverified commercial" (not clean) because the brand has no documented affiliate program. §2 and §3 both read the registry, so they cannot disagree.`
           : 'Every affiliate signal maps to a brand with a documented affiliate program in the registry.',
       reason: 'A link is an affiliate signal if and only if its brand has a documented program.',
     },
@@ -1257,6 +1266,54 @@ export function assertCanonicalConsistency(c: CanonicalReport): void {
     if (!d.brand || !d.reason) {
       failures.push(`Demoted brand row is missing a brand or reason: ${JSON.stringify(d)}.`);
     }
+  }
+
+  // --- The summary must not claim a demotion that §2 does not show. A demoted
+  // affiliate link lands in `unverified_commercial`; if the summary says N were
+  // demoted, that bucket must hold at least N videos. This is the check that
+  // would have caught "1 affiliate signal(s) were demoted to clean" printed
+  // beside a §2 that reported 0 affiliate and 0 unverified.
+  const demotionClaim = c.executiveSummary.match(/(\d+) affiliate signal\(s\) were demoted/);
+  if (demotionClaim) {
+    const claimed = Number(demotionClaim[1]);
+    const unverified = c.buckets.find((b) => b.key === 'unverified_commercial');
+    const actual = unverified ? unverified.videos : 0;
+    if (claimed > actual) {
+      failures.push(
+        `Executive summary claims ${claimed} affiliate signal(s) were demoted, but §2 reports only ${actual} unverified_commercial video(s) — the summary and the body disagree.`
+      );
+    }
+  }
+  // A demotion must never be described as producing clean inventory.
+  if (/demoted to clean/i.test(c.executiveSummary)) {
+    failures.push(
+      'Executive summary says an affiliate signal was "demoted to clean" — a demoted link is unverified_commercial, never clean inventory.'
+    );
+  }
+
+  // --- A paid placement must never be counted as clean inventory. Every
+  // sponsored_video row must appear in the sponsored bucket, and the clean
+  // bucket must not contain a video that the appendix classifies as paid. This
+  // catches any path that reclassified a sponsorship to `unsponsored` (the
+  // exclusion-list ordering bug did exactly that for unattributed sponsors).
+  const sponsoredAppendixIds = new Set(
+    c.appendix.filter((r) => r.signal === 'sponsored_video').map((r) => r.videoId)
+  );
+  const cleanIds = new Set(
+    c.appendix.filter((r) => r.signal === 'unsponsored').map((r) => r.videoId)
+  );
+  for (const id of sponsoredAppendixIds) {
+    if (cleanIds.has(id)) {
+      failures.push(
+        `Video ${id} is classified both sponsored_video and unsponsored — a paid placement cannot be clean inventory.`
+      );
+    }
+  }
+  const sponsoredBucket = c.buckets.find((b) => b.key === 'sponsored_video');
+  if (sponsoredAppendixIds.size > 0 && (!sponsoredBucket || sponsoredBucket.videos < sponsoredAppendixIds.size)) {
+    failures.push(
+      `Appendix lists ${sponsoredAppendixIds.size} sponsored video(s) but §2 reports ${sponsoredBucket ? sponsoredBucket.videos : 0} — a sponsorship was dropped from the totals.`
+    );
   }
   const verifiedKeys = new Set(c.brands.verified.map((b) => brandKey(b.brand)));
   for (const d of c.demotedBrands) {
